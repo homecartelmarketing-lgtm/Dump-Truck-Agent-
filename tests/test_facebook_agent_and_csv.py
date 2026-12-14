@@ -207,3 +207,23 @@ def test_engage_dry_run_skips_claiming_and_does_not_mark_sent(tmp_path: Path, mo
     assert res["sent"] == 0
     reloaded = dumptruck_agent.load_leads_csv(leads_csv)
     assert reloaded[0]["Outreach_Status"] == "Pending"
+
+
+def test_normalize_scraped_post_extracts_user_id_and_pcb_post_url():
+    import dumptruck_agent
+
+    post = dumptruck_agent.normalize_scraped_post(
+        {
+            "post_url": "",
+            "pcb_id": "1119697484347215",
+            "group_url": "https://www.facebook.com/groups/2616725838378974/?__cft__=abc",
+            "group_name": "DUMP TRUCK OWNER HAULING/RENTAL",
+            "author_name": "Renz Quizon",
+            "author_profile_url": "https://www.facebook.com/groups/2616725838378974/user/100089209225832/?__cft__=xyz",
+            "post_text": "FOR RENT 10 wheeler 18cbm HOWO dump truck 13k/day",
+        }
+    )
+    assert post["post_url"] == "https://www.facebook.com/groups/2616725838378974/posts/1119697484347215"
+    assert post["author_profile_url"] == "https://www.facebook.com/profile.php?id=100089209225832"
+    assert post["messenger_thread_id"] == "100089209225832"
+

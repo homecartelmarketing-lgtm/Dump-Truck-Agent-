@@ -475,13 +475,19 @@ def merge_groups(existing: list[dict[str, str]], discovered: list[dict[str, str]
             if not cur["Privacy"] and item.get("Privacy"):
                 cur["Privacy"] = str(item["Privacy"]).strip()
             continue
+        source = str(item.get("Source") or "search").strip()
+        g_name = str(item.get("Group_Name") or gid).strip()
+        if source not in ("seed", "manual"):
+            rel_ok, _ = dumptruck_safety.is_relevant_dumptruck_group(g_name, canon)
+            if not rel_ok:
+                continue
         new_row = {k: "" for k in GROUP_FIELDS}
         new_row.update(
             {
                 "Group_ID": gid,
-                "Group_Name": str(item.get("Group_Name") or gid).strip(),
+                "Group_Name": g_name,
                 "Group_URL": canon,
-                "Source": str(item.get("Source") or "search").strip(),
+                "Source": source,
                 "Member_Count": str(item.get("Member_Count") or "").strip(),
                 "Privacy": str(item.get("Privacy") or "Unknown").strip(),
                 "Status": str(item.get("Status") or "Active").strip(),
@@ -492,6 +498,18 @@ def merge_groups(existing: list[dict[str, str]], discovered: list[dict[str, str]
         merged.append(new_row)
         by_id[key] = new_row
         added += 1
+    # Prioritize direct Dump Truck / Rental / Hauling groups first so search hits goldmines immediately
+    def _group_priority(r: dict[str, str]) -> int:
+        nm = (r.get("Group_Name") or "").lower()
+        if ("dump" in nm) and any(k in nm for k in ("rent", "hauling", "10", "18")):
+            return 0
+        if "dump" in nm:
+            return 1
+        if "heavy equipment" in nm or "hauling" in nm:
+            return 2
+        return 3
+
+    merged.sort(key=_group_priority)
     return merged, added
 
 
@@ -777,12 +795,48 @@ async def _extract_groups_from_page(cdp: CDPSession, source: str) -> list[dict[s
     return items
 
 
+def normalize_scraped_post(raw_post: dict[str, Any], default_group_name: str = "", default_group_url: str = "") -> dict[str, str]:
+    """Normalize a raw scraped Facebook card into canonical post/group/profile/thread fields."""
+    gid, group_url = dumptruck_safety.normalize_fb_group_url(str(raw_post.get("group_url") or default_group_url))
+    if not group_url:
+        group_url = default_group_url
+        gid, _ = dumptruck_safety.normalize_fb_group_url(group_url)
+
+    post_url = dumptruck_safety.normalize_fb_post_url(str(raw_post.get("post_url") or ""))
+    pcb_id = re.sub(r"[^0-9]", "", str(raw_post.get("pcb_id") or ""))
+    if not post_url and pcb_id and gid:
+        post_url = f"https://www.facebook.com/groups/{gid}/posts/{pcb_id}"
+
+    raw_author_url = str(raw_post.get("author_profile_url") or "")
+    author_url = dumptruck_safety.normalize_fb_post_url(raw_author_url)
+    messenger_tid = ""
+    m_grp_user = re.search(r"/groups/[^/]+/user/(\d+)", raw_author_url)
+    if m_grp_user:
+        uid = m_grp_user.group(1)
+        author_url = f"https://www.facebook.com/profile.php?id={uid}"
+        messenger_tid = uid
+    else:
+        m_prof_id = re.search(r"profile\.php\?id=(\d+)", raw_author_url)
+        if m_prof_id:
+            messenger_tid = m_prof_id.group(1)
+
+    return {
+        "post_url": post_url,
+        "group_url": group_url,
+        "group_name": str(raw_post.get("group_name") or default_group_name).strip(),
+        "author_name": str(raw_post.get("author_name") or "").strip(),
+        "author_profile_url": author_url,
+        "messenger_thread_id": messenger_tid,
+        "post_text": str(raw_post.get("post_text") or "").strip(),
+    }
+
+
 async def _extract_posts_from_page(cdp: CDPSession, default_group_name: str = "", default_group_url: str = "") -> list[dict[str, str]]:
-    # Click "See more" buttons inside visible articles so full post copy is readable
+    # Click "See more" buttons inside both aria-posinset cards and role="article" cards so full specs are visible
     expand_js = """(function(){
-      var btns = Array.prototype.slice.call(document.querySelectorAll('div[role="article"] div[role="button"]'));
+      var btns = Array.prototype.slice.call(document.querySelectorAll('[aria-posinset] div[role="button"], div[role="article"] div[role="button"]'));
       var clicked = 0;
-      for (var i = 0; i < btns.length && clicked < 10; i++) {
+      for (var i = 0; i < btns.length && clicked < 14; i++) {
         var t = (btns[i].innerText || '').trim().toLowerCase();
         if (t === 'see more') { btns[i].click(); clicked++; }
       }
@@ -790,50 +844,68 @@ async def _extract_posts_from_page(cdp: CDPSession, default_group_name: str = ""
     })()"""
     try:
         await cdp.eval(expand_js)
-        await asyncio.sleep(0.7)
+        await asyncio.sleep(0.9)
     except Exception:
         pass
 
     extract_js = """(function(){
-      var arts = Array.prototype.slice.call(document.querySelectorAll('div[role="article"]'));
+      var nodes = Array.prototype.slice.call(document.querySelectorAll('div[role="feed"] [aria-posinset], [aria-posinset], div[role="article"]'));
       var out = [];
-      var seen = {};
-      for (var i = 0; i < arts.length; i++) {
-        var art = arts[i];
-        var txt = (art.innerText || '').trim();
+      var seenEl = [];
+      var seenKey = {};
+      for (var i = 0; i < nodes.length; i++) {
+        var card = nodes[i];
+        if (seenEl.indexOf(card) !== -1) continue;
+        seenEl.push(card);
+        var msgEl = card.querySelector('div[data-ad-preview="message"], div[data-ad-comet-preview="message"]');
+        var msgTxt = msgEl ? (msgEl.innerText || '').trim() : '';
+        var fullTxt = (card.innerText || '').trim();
+        var txt = (msgTxt.length >= 20) ? msgTxt : fullTxt;
         if (txt.length < 25) continue;
+        if (txt.indexOf('Facebook\\nFacebook\\nFacebook') === 0) continue;
+
         var postUrl = '';
+        var pcbId = '';
         var groupUrl = '';
         var groupName = '';
         var authorUrl = '';
         var authorName = '';
-        var links = Array.prototype.slice.call(art.querySelectorAll('a[href]'));
+        var links = Array.prototype.slice.call(card.querySelectorAll('a[href]'));
         for (var j = 0; j < links.length; j++) {
           var h = links[j].href || '';
           var lt = (links[j].innerText || '').trim();
+          var al = (links[j].getAttribute('aria-label') || '').trim();
           if (!postUrl && (h.indexOf('/posts/') !== -1 || h.indexOf('/permalink/') !== -1 || h.indexOf('story_fbid=') !== -1)) {
             postUrl = h;
+          }
+          if (!pcbId && h.indexOf('set=pcb.') !== -1) {
+            var afterPcb = h.split('set=pcb.')[1] || '';
+            pcbId = afterPcb.split('&')[0].split('/')[0];
           }
           if (!groupUrl && h.indexOf('/groups/') !== -1 && h.indexOf('/posts/') === -1 && h.indexOf('/permalink/') === -1 && h.indexOf('/user/') === -1) {
             groupUrl = h;
             if (lt && lt.length > 2) groupName = lt.split('\\n')[0].trim();
+            else if (al && al.length > 2) groupName = al;
           }
-          if (!authorName && lt && lt.length >= 3 && lt.length <= 80) {
-            var lowLt = lt.split('\\n')[0].trim().toLowerCase();
-            var isTimestamp = (lowLt === 'just now' || lowLt === 'yesterday' || lowLt === 'watch' || (lowLt.length <= 4 && (lowLt.indexOf('h') !== -1 || lowLt.indexOf('m') !== -1 || lowLt.indexOf('d') !== -1 || lowLt.indexOf('w') !== -1)));
-            var badHref = (h.indexOf('/groups/') !== -1 || h.indexOf('/photo') !== -1 || h.indexOf('/hashtag/') !== -1 || h.indexOf('/permalink') !== -1 || h.indexOf('/story.php') !== -1 || h.indexOf('/posts/') !== -1 || h.indexOf('/watch') !== -1 || h.indexOf('/reel') !== -1 || h.indexOf('/events') !== -1 || h.indexOf('/share') !== -1);
-            var isProfile = !isTimestamp && (h.indexOf('/user/') !== -1 || h.indexOf('profile.php') !== -1 || (h.indexOf('facebook.com/') !== -1 && !badHref));
+          if (!authorName) {
+            var candName = (lt && lt.length >= 2 && lt.length <= 80) ? lt.split('\\n')[0].trim() : ((al && al.length >= 2 && al.length <= 80) ? al : '');
+            var lowLt = candName.toLowerCase();
+            var isTimestamp = (!candName || lowLt === 'just now' || lowLt === 'yesterday' || lowLt === 'watch' || lowLt.indexOf('may be an image') !== -1 || lowLt.indexOf('no photo') !== -1 || (lowLt.length <= 4 && (lowLt.indexOf('h') !== -1 || lowLt.indexOf('m') !== -1 || lowLt.indexOf('d') !== -1 || lowLt.indexOf('w') !== -1)));
+            var isGrpUser = (h.indexOf('/groups/') !== -1 && h.indexOf('/user/') !== -1);
+            var badHref = (h.indexOf('/groups/') !== -1 || h.indexOf('/photo') !== -1 || h.indexOf('/hashtag/') !== -1 || h.indexOf('/permalink') !== -1 || h.indexOf('/story.php') !== -1 || h.indexOf('/posts/') !== -1 || h.indexOf('/watch') !== -1 || h.indexOf('/reel') !== -1 || h.indexOf('/events') !== -1 || h.indexOf('/share') !== -1 || h.indexOf('/search/') !== -1);
+            var isProfile = !isTimestamp && (isGrpUser || h.indexOf('profile.php') !== -1 || (h.indexOf('facebook.com/') !== -1 && !badHref));
             if (isProfile) {
-              authorName = lt.split('\\n')[0].trim();
+              authorName = candName;
               authorUrl = h;
             }
           }
         }
-        var key = postUrl || txt.slice(0, 80);
-        if (seen[key]) continue;
-        seen[key] = true;
+        var key = postUrl || pcbId || (authorName + '|' + txt.slice(0, 80));
+        if (seenKey[key]) continue;
+        seenKey[key] = true;
         out.push({
           post_url: postUrl,
+          pcb_id: pcbId,
           group_url: groupUrl,
           group_name: groupName,
           author_name: authorName,
@@ -849,17 +921,7 @@ async def _extract_posts_from_page(cdp: CDPSession, default_group_name: str = ""
         for p in raw:
             if not isinstance(p, dict):
                 continue
-            posts.append(
-                {
-                    "post_url": dumptruck_safety.normalize_fb_post_url(str(p.get("post_url") or "")),
-                    "group_url": dumptruck_safety.normalize_fb_group_url(str(p.get("group_url") or default_group_url))[1]
-                    or default_group_url,
-                    "group_name": str(p.get("group_name") or default_group_name).strip(),
-                    "author_name": str(p.get("author_name") or "").strip(),
-                    "author_profile_url": dumptruck_safety.normalize_fb_post_url(str(p.get("author_profile_url") or "")),
-                    "post_text": str(p.get("post_text") or "").strip(),
-                }
-            )
+            posts.append(normalize_scraped_post(p, default_group_name=default_group_name, default_group_url=default_group_url))
     return posts
 
 
@@ -1066,6 +1128,7 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
                     "Group_URL": post.get("group_url") or (group_row.get("Group_URL") if group_row else ""),
                     "Post_URL": post.get("post_url") or "",
                     "Author_Profile_URL": post.get("author_profile_url") or "",
+                    "Messenger_Thread_ID": post.get("messenger_thread_id") or "",
                     "Truck_Capacity_CBM": qres.get("capacity_cbm") or rx.get("Truck_Capacity_CBM") or "",
                     "Truck_Type": qres.get("truck_type") or rx.get("Truck_Type") or "",
                     "Unit_Count": qres.get("unit_count") or rx.get("Unit_Count") or "",
@@ -1111,23 +1174,23 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
 
                 for grp in to_scan:
                     gid = grp["Group_ID"]
-                    enc_q = urllib.parse.quote(query)
-                    grp_search_url = f"https://www.facebook.com/groups/{gid}/search/?q={enc_q}"
-                    url = await cdp.navigate(grp_search_url, wait_s=4.0)
+                    # Scan the group's main Discussion feed (recent posts) — catches far more listings than strict 7-word search
+                    grp_feed_url = f"https://www.facebook.com/groups/{gid}/"
+                    url = await cdp.navigate(grp_feed_url, wait_s=4.5)
                     url, txt = await cdp.page_url_and_text()
                     gate = _handle_fb_gate(state, url, page_text=txt, context=f"group:{gid}", state_path=state_path)
                     if gate:
                         stop_reason = gate
                         break
-                    await cdp.scroll_feed(steps=max(2, scrolls - 1), pause_s=2.0)
+                    await cdp.scroll_feed(steps=max(2, scrolls), pause_s=2.2)
                     raw_posts = await _extract_posts_from_page(cdp, grp.get("Group_Name", gid), grp.get("Group_URL", ""))
                     hits = await _ingest_posts(raw_posts, group_row=grp)
                     grp["Last_Scanned"] = today
                     prev_hits = int(re.sub(r"[^0-9]", "", grp.get("Matching_Posts_Found") or "0") or 0)
                     grp["Matching_Posts_Found"] = str(prev_hits + hits)
                     save_groups_csv(groups_csv, groups)
-                    print(f"  [Group '{grp.get('Group_Name', gid)[:40]}'] Scanned {len(raw_posts)} posts -> +{hits} new 18 CBM leads.")
-                    await asyncio.sleep(random.uniform(2.5, 5.0))
+                    print(f"  [Group '{grp.get('Group_Name', gid)[:40]}'] Scanned {len(raw_posts)} posts -> +{hits} new >=18 CBM leads.", flush=True)
+                    await asyncio.sleep(random.uniform(2.0, 4.0))
 
         print(f"[Search] Finished: +{len(added_leads)} new 18 CBM dump truck leads (total {len(leads)} in {leads_csv.name})")
         return added_leads, stop_reason

@@ -122,3 +122,34 @@ def test_inbox_negotiates_down_when_rate_above_15k(tmp_path: Path):
     # Must politely negotiate toward 15,000 PHP target (once!)
     assert ev["should_reply"] is True
     assert "15,000" in ev["reply_text"] or "15k" in ev["reply_text"].lower()
+
+
+def test_group_relevance_filter_removes_noise_and_wingvan_groups():
+    import dumptruck_safety
+
+    # Real high-value dump truck / heavy equipment groups MUST pass
+    for good in (
+        "Dumptruck For Rent Philippines",
+        "DUMPTRUCK 10w & 12w HAULING AND RENTAL (COD, WEEKLY PAYMENT)",
+        "Dump Truck Rental Philippines",
+        "Heavy Equipment and Trucks Philippines - Buy, Sell and Rent",
+        "HAULING PROJECT FOR DUMP TRUCKS 12W&10WHEELER LEGIT NO CUT, NO AGENTS",
+    ):
+        ok, _ = dumptruck_safety.is_relevant_dumptruck_group(good)
+        assert ok is True, f"Expected relevant group: {good}"
+
+    # Noise / personal / wing-van / lipat-bahay / mini-dump / driver-hiring / spare-parts MUST be rejected
+    for bad in (
+        "Naruto [FNT]",
+        "BHNHS Senior High School",
+        "URGENT JOB HIRING PHILIPPINES",
+        "10 wheelers wingvan for mindanao trucking only",
+        "LIPAT BAHAY, TRUCK FOR RENT and ETC. (PAMPANGA)",
+        "China Trucks Spare Parts Philippines",
+        "Trailer truck driver & helper hiring Philippines",
+        "Minidump Truck FOR SALE!",
+        "BOOM TRUCK FOR RENT",
+    ):
+        ok, _ = dumptruck_safety.is_relevant_dumptruck_group(bad)
+        assert ok is False, f"Expected excluded group: {bad}"
+

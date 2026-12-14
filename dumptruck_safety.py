@@ -228,6 +228,41 @@ def is_automation_paused(base_dir: Path = BASE_DIR, state: dict[str, Any] | None
     return False, ""
 
 
+_GROUP_INCLUDE_RE = re.compile(
+    r"\b(?:dump\s*truck|dumptruck|heavy\s*equipment|hauling|quarry|earthwork|aggregates|"
+    r"howo|shacman|10\s*-?\s*wheeler|12\s*-?\s*wheeler|10w|12w|tipper|trucking\s+rental|truck\s+rent(?:ing|al)?)\b",
+    re.I,
+)
+_GROUP_EXCLUDE_RE = re.compile(
+    r"\b(?:lipat[\-\s]?bahay|spare\s*parts|truckspotters?|driver(?:s)?\s*(?:&|and)?\s*helper|"
+    r"driver\s+hiring|job\s+hiring|urgent\s+hiring|dropside|backload|cargo\s+truck|"
+    r"elf\s+truck|mini\s*dump(?:truck)?|for\s+sale\s*!?\s*$|for\s+sale\s*\(philippines\)|for\s+sale\s+philippines)\b",
+    re.I,
+)
+_GROUP_BOOM_ONLY_RE = re.compile(r"\b(?:boom\s*truck|mobile\s*crane|lowbed|flatbed|self[\-\s]?loading)\b", re.I)
+
+
+def is_relevant_dumptruck_group(group_name: str, group_url: str = "") -> tuple[bool, str]:
+    """Filter discovered/joined FB groups so personal, anime, job-hiring, wing-van, lipat-bahay & mini-dump groups are skipped."""
+    blob = f"{group_name or ''} {group_url or ''}".strip()
+    if not blob:
+        return False, "empty group name"
+    if is_wing_type_text(blob):
+        return False, "wing-van / closed-van group excluded"
+    has_big_wheeler = bool(re.search(r"\b(?:10\s*-?\s*wheeler|12\s*-?\s*wheeler|10w|12w|18\s*(?:cbm|bm))\b", blob, re.I))
+    if re.search(r"\b(?:mini\s*dump(?:truck)?|elf\s+truck|driver(?:s)?\s+(?:of|helper|&))\b", blob, re.I) and not has_big_wheeler:
+        return False, "mini-dump/elf/driver-only group excluded"
+    has_dump = bool(re.search(r"\b(?:dump\s*truck|dumptruck|10\s*-?\s*wheeler|10w)\b", blob, re.I))
+    has_heavy = bool(re.search(r"\bheavy\s*equipment\b", blob, re.I))
+    if not _GROUP_INCLUDE_RE.search(blob):
+        return False, "non-trucking/personal group excluded"
+    if _GROUP_EXCLUDE_RE.search(blob) and not (has_dump and re.search(r"\b(?:rent|rental|hauling|project)\b", blob, re.I)):
+        return False, "non-rental/lipat-bahay/mini-dump/driver-hiring/sale-only group excluded"
+    if _GROUP_BOOM_ONLY_RE.search(blob) and not (has_dump or has_heavy):
+        return False, "boom/crane-only group excluded"
+    return True, "relevant dump truck / heavy equipment group"
+
+
 def is_wing_type_text(text: str) -> bool:
     """True if text describes a wing van / wing-type / closed van truck (strictly excluded)."""
     return bool(_WING_TYPE_RE.search(text or ""))
