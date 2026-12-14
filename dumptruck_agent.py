@@ -857,6 +857,8 @@ async def _extract_posts_from_page(cdp: CDPSession, default_group_name: str = ""
         var card = nodes[i];
         if (seenEl.indexOf(card) !== -1) continue;
         seenEl.push(card);
+        var cardAria = (card.getAttribute('aria-label') || '').toLowerCase();
+        if (cardAria.indexOf('comment by') === 0 || cardAria.indexOf('reply by') === 0) continue;
         var msgEl = card.querySelector('div[data-ad-preview="message"], div[data-ad-comet-preview="message"]');
         var msgTxt = msgEl ? (msgEl.innerText || '').trim() : '';
         var fullTxt = (card.innerText || '').trim();
@@ -875,7 +877,7 @@ async def _extract_posts_from_page(cdp: CDPSession, default_group_name: str = ""
           var h = links[j].href || '';
           var lt = (links[j].innerText || '').trim();
           var al = (links[j].getAttribute('aria-label') || '').trim();
-          if (!postUrl && (h.indexOf('/posts/') !== -1 || h.indexOf('/permalink/') !== -1 || h.indexOf('story_fbid=') !== -1)) {
+          if (!postUrl && h.indexOf('/search/posts') === -1 && (h.indexOf('/posts/') !== -1 || h.indexOf('/permalink/') !== -1 || h.indexOf('story_fbid=') !== -1)) {
             postUrl = h;
           }
           if (!pcbId && h.indexOf('set=pcb.') !== -1) {
@@ -923,6 +925,31 @@ async def _extract_posts_from_page(cdp: CDPSession, default_group_name: str = ""
                 continue
             posts.append(normalize_scraped_post(p, default_group_name=default_group_name, default_group_url=default_group_url))
     return posts
+
+
+async def _scroll_and_extract_posts(
+    cdp: CDPSession,
+    *,
+    scrolls: int = 3,
+    default_group_name: str = "",
+    default_group_url: str = "",
+) -> list[dict[str, str]]:
+    """Collect posts incrementally across scroll steps (defeats Facebook virtualized feed DOM unmounting)."""
+    collected: list[dict[str, str]] = []
+    seen_keys: set[str] = set()
+    for step in range(max(1, scrolls) + 1):
+        batch = await _extract_posts_from_page(
+            cdp, default_group_name=default_group_name, default_group_url=default_group_url
+        )
+        for p in batch:
+            key = p.get("post_url") or f"{p.get('author_name','')}|{p.get('post_text','')[:90]}"
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            collected.append(p)
+        if step < max(1, scrolls):
+            await cdp.scroll_feed(steps=1, pause_s=2.0)
+    return collected
 
 
 # ---------- CLI Command Runners ----------
@@ -1159,10 +1186,9 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
                 gate = _handle_fb_gate(state, url, page_text=txt, context=f"global-search:{query}", state_path=state_path)
                 if gate:
                     return added_leads, gate
-                await cdp.scroll_feed(steps=scrolls, pause_s=2.2)
-                raw_posts = await _extract_posts_from_page(cdp)
+                raw_posts = await _scroll_and_extract_posts(cdp, scrolls=scrolls)
                 hits = await _ingest_posts(raw_posts)
-                print(f"  [Global FB Search '{query}'] Scanned {len(raw_posts)} posts -> +{hits} new 18 CBM leads.")
+                print(f"  [Global FB Search '{query}'] Scanned {len(raw_posts)} posts -> +{hits} new >=18 CBM leads.", flush=True)
 
             # 2. Scan individual active Facebook Groups (round-robin across all discovered groups)
             active_groups = [g for g in groups if (g.get("Status") or "Active").lower() == "active"]
@@ -1174,7 +1200,7 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
 
                 for grp in to_scan:
                     gid = grp["Group_ID"]
-                    # Scan the group's main Discussion feed (recent posts) — catches far more listings than strict 7-word search
+                    # Scan the group's main Discussion feed (recent posts) incrementally across virtualized scroll steps
                     grp_feed_url = f"https://www.facebook.com/groups/{gid}/"
                     url = await cdp.navigate(grp_feed_url, wait_s=4.5)
                     url, txt = await cdp.page_url_and_text()
@@ -1182,8 +1208,12 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
                     if gate:
                         stop_reason = gate
                         break
-                    await cdp.scroll_feed(steps=max(2, scrolls), pause_s=2.2)
-                    raw_posts = await _extract_posts_from_page(cdp, grp.get("Group_Name", gid), grp.get("Group_URL", ""))
+                    raw_posts = await _scroll_and_extract_posts(
+                        cdp,
+                        scrolls=max(2, scrolls),
+                        default_group_name=grp.get("Group_Name", gid),
+                        default_group_url=grp.get("Group_URL", ""),
+                    )
                     hits = await _ingest_posts(raw_posts, group_row=grp)
                     grp["Last_Scanned"] = today
                     prev_hits = int(re.sub(r"[^0-9]", "", grp.get("Matching_Posts_Found") or "0") or 0)
