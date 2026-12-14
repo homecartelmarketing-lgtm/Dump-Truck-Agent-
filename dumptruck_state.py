@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -40,9 +41,31 @@ def load_state(state_path: Path = DEFAULT_STATE_FILE) -> dict[str, Any]:
         raw = json.loads(state_path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             raise ValueError("State JSON root must be an object")
-        for k, v in base.items():
-            raw.setdefault(k, v)
-        return raw
+        cleaned: dict[str, Any] = {}
+        for k, default_val in base.items():
+            val = raw.get(k, default_val)
+            if isinstance(default_val, dict):
+                cleaned[k] = val if isinstance(val, dict) else dict(default_val)
+            elif isinstance(default_val, list):
+                cleaned[k] = val if isinstance(val, list) else list(default_val)
+            elif isinstance(default_val, float):
+                try:
+                    cleaned[k] = float(val) if val is not None else default_val
+                except (TypeError, ValueError):
+                    cleaned[k] = default_val
+            elif isinstance(default_val, int):
+                try:
+                    cleaned[k] = int(val) if val is not None and not isinstance(val, bool) else default_val
+                except (TypeError, ValueError):
+                    cleaned[k] = default_val
+            elif isinstance(default_val, str):
+                cleaned[k] = val if isinstance(val, str) else default_val
+            else:
+                cleaned[k] = val
+        for k, v in raw.items():
+            if k not in cleaned:
+                cleaned[k] = v
+        return cleaned
     except Exception:
         backup = state_path.with_suffix(state_path.suffix + ".corrupt")
         try:
@@ -55,9 +78,24 @@ def load_state(state_path: Path = DEFAULT_STATE_FILE) -> dict[str, Any]:
 def save_state(state: dict[str, Any], state_path: Path = DEFAULT_STATE_FILE) -> None:
     state_path = Path(state_path)
     state_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = state_path.with_suffix(state_path.suffix + ".tmp")
-    tmp.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, state_path)
+    fd, tmp_name = tempfile.mkstemp(prefix=state_path.stem + ".", suffix=".tmp", dir=str(state_path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(state, indent=2, ensure_ascii=False) + "\n")
+        os.replace(tmp_name, state_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def is_protected_cooldown_active(state: dict[str, Any], now: float | None = None) -> tuple[bool, str]:
+    active, msg = is_cooldown_active(state, now=now)
+    if active and str(state.get("pause_reason") or "") in PROTECTED_COOLDOWN_REASONS:
+        return True, msg
+    return False, ""
 
 
 def set_cooldown(state: dict[str, Any], minutes: int = 60, reason: str = "") -> None:

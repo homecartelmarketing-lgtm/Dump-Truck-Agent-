@@ -314,6 +314,51 @@ def _parse_php_number(num_str: str, has_k: bool) -> str:
     return str(int(round(val)))
 
 
+def _coerce_bool(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        return val.strip().lower() in ("true", "1", "yes")
+    return False
+
+
+def _sanitize_llm_quote_field(key: str, val: Any) -> str:
+    s = str(val or "").strip()
+    if not s or s.lower() in ("n/a", "na", "none", "null", "unknown", "tbd", "pm", "unspecified", "-"):
+        return ""
+    if key in ("Driver_Included", "Fuel_Included"):
+        low = s.lower()
+        if low in ("yes", "true", "included", "with"):
+            return "Yes"
+        if low in ("no", "false", "excluded", "bare", "without"):
+            return "No"
+        return ""
+    if key in ("Rate_PHP_Per_Month", "Rate_PHP_Per_Day", "Rate_PHP_Per_Trip", "Rate_PHP_Per_CBM"):
+        if re.search(r"\b(?:cbm|bm|cubic|wheeler)\b", s, re.I):
+            return ""
+        has_k = bool(re.search(r"\d\s*k\b", s, re.I))
+        num = _parse_php_number(s, has_k)
+        if not num:
+            return ""
+        iv = int(num)
+        bounds = {
+            "Rate_PHP_Per_Month": (30000, 1500000),
+            "Rate_PHP_Per_Day": (1500, 50000),
+            "Rate_PHP_Per_Trip": (500, 80000),
+            "Rate_PHP_Per_CBM": (50, 10000),
+        }[key]
+        return num if bounds[0] <= iv <= bounds[1] else ""
+    if key == "Unit_Count":
+        digits = re.sub(r"[^0-9]", "", s)
+        return digits if digits and 1 <= int(digits) <= 200 else ""
+    if key == "Truck_Capacity_CBM":
+        m = re.search(r"\b(\d{1,2}(?:\s*[-–]\s*\d{1,2})?)\b", s)
+        return m.group(1).replace(" ", "") if m else ""
+    return s
+
+
 def extract_quote_regex(text: str) -> dict[str, str]:
     """Deterministically extract PHP rental rates, capacity, inclusions, unit count, and phone."""
     raw = text or ""
@@ -356,9 +401,9 @@ def extract_quote_regex(text: str) -> dict[str, str]:
         if 1 <= n <= 200:
             out["Unit_Count"] = str(n)
 
-    # Monthly rate (e.g., 180k/month, P185,000 per month, ₱200,000 monthly)
+    # Monthly rate (e.g., 180k/month, 180k / month, 180000/month, P185,000 per month)
     m_mo = re.search(
-        r"(?:php|₱|p)?\s*(\d{2,3}(?:,\d{3})+|\d{2,3}(?:\.\d+)?)\s*(k)?\s*(?:/|\s*per\s*|\s+)(?:mo(?:nth)?|monthly)\b",
+        r"(?:php|₱|p)?\s*(\d{2,3}(?:,\d{3})+|\d{5,7}|\d{2,3}(?:\.\d+)?)\s*(k)?\s*(?:\s*/\s*|\s*per\s+|\s+)(?:mo(?:nth)?|monthly)\b",
         low,
     )
     if m_mo:
@@ -366,9 +411,9 @@ def extract_quote_regex(text: str) -> dict[str, str]:
         if val and int(val) >= 30000:
             out["Rate_PHP_Per_Month"] = val
 
-    # Daily rate (e.g., P8,500/day, 9k/day, 10000 per day)
+    # Daily rate (e.g., P8,500/day, P8,500 / day, 9k / day, 10000 per day)
     m_day = re.search(
-        r"(?:php|₱|p)?\s*(\d{1,2}(?:,\d{3})+|\d{1,5}(?:\.\d+)?)\s*(k)?\s*(?:/|\s*per\s*|\s+)(?:day|daily|araw)\b",
+        r"(?:php|₱|p)?\s*(\d{1,2}(?:,\d{3})+|\d{1,5}(?:\.\d+)?)\s*(k)?\s*(?:\s*/\s*|\s*per\s+|\s+)(?:day|daily|araw)\b",
         low,
     )
     if m_day:
@@ -376,9 +421,9 @@ def extract_quote_regex(text: str) -> dict[str, str]:
         if val and 1500 <= int(val) <= 50000:
             out["Rate_PHP_Per_Day"] = val
 
-    # Per-trip rate (e.g., ₱3,200 per trip, 3500/trip, 4k/load)
+    # Per-trip rate (e.g., ₱3,200 per trip, ₱3,200 / trip, 3500/trip, 4k/load)
     m_trip = re.search(
-        r"(?:php|₱|p)?\s*(\d{1,2}(?:,\d{3})+|\d{1,5}(?:\.\d+)?)\s*(k)?\s*(?:/|\s*per\s*|\s+)(?:trip|biyahe|load)\b",
+        r"(?:php|₱|p)?\s*(\d{1,2}(?:,\d{3})+|\d{1,5}(?:\.\d+)?)\s*(k)?\s*(?:\s*/\s*|\s*per\s+|\s+)(?:trip|biyahe|load)\b",
         low,
     )
     if m_trip:
@@ -388,7 +433,7 @@ def extract_quote_regex(text: str) -> dict[str, str]:
 
     # Per-CBM rate (strictly requires "/" or "per" to NEVER confuse "18 cbm" capacity with price!)
     m_cbm = re.search(
-        r"(?:php|₱|p)?\s*(\d{2,4}(?:,\d{3})?(?:\.\d+)?)\s*(?:/\s*|\s+per\s+)(?:cbm|cu\.?\s*m|cubic)\b",
+        r"(?:php|₱|p)?\s*(\d{2,4}(?:,\d{3})?(?:\.\d+)?)\s*(?:\s*/\s*|\s+per\s+)(?:cbm|cu\.?\s*m|cubic)\b",
         low,
     )
     if m_cbm:
@@ -396,15 +441,18 @@ def extract_quote_regex(text: str) -> dict[str, str]:
         if val and 50 <= int(val) <= 10000:
             out["Rate_PHP_Per_CBM"] = val
 
-    # Driver & Fuel inclusions
-    if re.search(r"\b(?:no\s+driver|without\s+driver|walang\s+driver|dry\s*lease|bare\s*unit|bare\s*rental)\b", low):
+    # Driver & Fuel inclusions (supports standalone "bare", "w/ driver & diesel", Taglish variants)
+    if re.search(r"\b(?:no\s+driver|without\s+driver|walang\s+driver|dry\s*lease|bare(?:\s*(?:unit|rental|truck|po))?)\b", low):
         out["Driver_Included"] = "No"
     elif re.search(r"\b(?:with\s+driver|kasama\s+(?:na\s+)?(?:ang\s+)?driver|w/\s*driver|wet\s*lease|operated)\b", low):
         out["Driver_Included"] = "Yes"
 
-    if re.search(r"\b(?:no\s+(?:diesel|fuel)|without\s+(?:diesel|fuel)|walang\s+(?:diesel|krudo)|dry\s*lease|bare\s*unit|client\s*(?:shoulders?|provides?)\s*(?:diesel|fuel))\b", low):
+    if re.search(r"\b(?:no\s+(?:diesel|fuel)|without\s+(?:diesel|fuel)|walang\s+(?:diesel|krudo)|dry\s*lease|bare(?:\s*(?:unit|rental|truck|po))?|client\s*(?:shoulders?|provides?)\s*(?:diesel|fuel))\b", low):
         out["Fuel_Included"] = "No"
-    elif re.search(r"\b(?:with\s+(?:driver\s+and\s+)?(?:diesel|fuel)|kasama\s+(?:na\s+)?(?:driver\s+(?:at|&)\s+)?(?:diesel|fuel|krudo)|wet\s*lease|all[\-\s]?in)\b", low):
+    elif re.search(
+        r"(?:\bwith\b|\bw/|\bkasama(?:\s+na)?)\s+(?:(?:ang\s+)?driver\s*(?:and|&|/|at|,)\s*)?(?:diesel|fuel|krudo)\b|\b(?:wet\s*lease|all[\-\s]?in)\b",
+        low,
+    ):
         out["Fuel_Included"] = "Yes"
 
     # PH mobile number
@@ -452,7 +500,7 @@ def extract_quote_from_text(
             "Availability",
             "Phone_Number",
         ):
-            val = str(parsed.get(k) or "").strip()
+            val = _sanitize_llm_quote_field(k, parsed.get(k))
             if val and not base.get(k):
                 base[k] = val
     except Exception:
@@ -518,12 +566,19 @@ def qualify_post(
         raw = call_llm_text(prompt, backend=backend, env_path=env_path)
         parsed = _parse_json_object(raw)
         if "qualified" in parsed:
+            q_flag = _coerce_bool(parsed.get("qualified"))
+            cap = _sanitize_llm_quote_field("Truck_Capacity_CBM", parsed.get("capacity_cbm")) or rx["Truck_Capacity_CBM"] or ("18" if heur else "")
+            # Enforce >=15 CBM minimum when capacity is explicitly identified
+            if q_flag and cap:
+                m_num = re.search(r"\d+", cap)
+                if m_num and int(m_num.group(0)) < 15:
+                    q_flag = False
             return {
-                "qualified": bool(parsed.get("qualified")),
+                "qualified": q_flag,
                 "confidence": str(parsed.get("confidence") or "medium"),
-                "capacity_cbm": str(parsed.get("capacity_cbm") or rx["Truck_Capacity_CBM"] or ("18" if heur else "")),
+                "capacity_cbm": cap,
                 "truck_type": str(parsed.get("truck_type") or rx["Truck_Type"]),
-                "unit_count": str(parsed.get("unit_count") or rx["Unit_Count"]),
+                "unit_count": _sanitize_llm_quote_field("Unit_Count", parsed.get("unit_count")) or rx["Unit_Count"],
                 "location": str(parsed.get("location") or post.get("location") or ""),
                 "reason": str(parsed.get("reason") or reason),
             }
@@ -647,7 +702,7 @@ def draft_messenger_reply(
         raw = call_llm_text(prompt, backend=backend, env_path=env_path)
         parsed = _parse_json_object(raw)
         candidate = str(parsed.get("reply") or "").strip()
-        needs_human = bool(parsed.get("needs_human", False))
+        needs_human = _coerce_bool(parsed.get("needs_human", False))
         reason = str(parsed.get("reason") or "")
         ok, err = validate_outbound_reply(candidate, max_chars=650)
         if ok:

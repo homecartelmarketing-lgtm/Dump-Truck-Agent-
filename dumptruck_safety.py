@@ -64,14 +64,25 @@ _DUMP_TRUCK_RE = re.compile(
     re.I,
 )
 _RENTAL_OFFER_RE = re.compile(
-    r"\b(?:for\s*rent|rental|pa-?rent|papa-?rent|available\s+(?:for\s+)?(?:rent|hauling|lease|deployment)|"
+    r"\b(?:for\s*rent|rental|pa[\-\s]+rent|papa[\-\s]?rent|(?:pa[\-\s]?)?arkila|for\s+hire|"
+    r"available\s+(?:for\s+)?(?:rent|hauling|lease|deployment)|"
     r"open\s+for\s+(?:rent|hauling|lease)|ready\s+to\s+deploy|dry\s*lease|wet\s*lease|"
     r"monthly\s*rate|daily\s*rate|per\s*trip|per\s*cbm\s*hauling)\b",
     re.I,
 )
+_NOT_FOR_RENT_RE = re.compile(r"\b(?:not\s+for\s*rent|hindi\s+for\s*rent|for\s+sale\s+only)\b", re.I)
+_NON_DUMP_EQUIPMENT_RE = re.compile(
+    r"\b(?:concrete\s*mixer|transit\s*mixer|fuel\s*tanker|water\s*tanker|septic\s*tank|vacuum\s*truck|wing\s*van)\b",
+    re.I,
+)
 _LOOKING_FOR_RE = re.compile(
-    r"(?:^|\n|\s)(?:lf\s*[:\-]|looking\s+for\b|naghahanap\b|hanap\s+(?:po\s+)?(?:ng|kami)\b|"
-    r"in\s+need\s+of\b|urgently\s+need(?:ing|ed)?\b|need\s+\d+\s*(?:units?|dump|18\s*(?:cbm|bm)))",
+    r"(?:^|\n|\s)(?:lf(?:\s*[:\-]|\s+(?:for\b|ng\b|units?\b|\d|dump|18|10w|12w))|"
+    r"looking\s+for\s+(?!direct\s+project|project|contract|hauling\s+contract|site|client|subcon)(?:18|10w|12w|\d|a\s+|an\s+|dump|unit|truck)|"
+    r"naghahanap\s+(?:po\s+)?(?:ng\s+)?(?:18|dump|truck|unit)|"
+    r"hanap\s+(?:po\s+)?(?:ng|kami)\s+(?:18|dump|truck|unit)|"
+    r"in\s+need\s+of\s+(?:\d+\s*)?(?:18|dump|truck|unit)|"
+    r"urgently\s+need(?:ing|ed)?\s+(?:\d+\s*)?(?:18|dump|truck|unit)|"
+    r"(?<!no\s)(?<!you\s)\bneed\s+(?:ng\s+)?(?:\d+\s*(?:units?|cbm|bm|dump|truck)|18\s*(?:cbm|bm)|dump\s*truck))",
     re.I,
 )
 _SALE_ONLY_RE = re.compile(
@@ -79,7 +90,7 @@ _SALE_ONLY_RE = re.compile(
     re.I,
 )
 _NON_RENTAL_NOISE_RE = re.compile(
-    r"\b(?:urgent\s*hiring|hiring\s*[:\-]?\s*.*driver|driver\s*wanted|need\s*driver|"
+    r"\b(?:urgent\s*hiring|hiring\s*[:\-]?\s*.*driver|driver\s*wanted|looking\s+for\s+driver|"
     r"spare\s*parts|tires?\s+for\s+sale|rc\s+dump\s+truck|diecast|toy\s+truck|scale\s+model)\b",
     re.I,
 )
@@ -227,14 +238,21 @@ def heuristic_screen_post(text: str, group_name: str = "") -> tuple[bool | None,
     if _NON_RENTAL_NOISE_RE.search(body):
         return False, "non-rental noise (hiring/parts/toy)"
 
+    if _NOT_FOR_RENT_RE.search(body):
+        return False, "explicitly not for rent / for sale only"
+
     if _LOOKING_FOR_RE.search(body):
         return False, "looking for / renter post (not offering trucks)"
 
     has_18 = bool(_CBM_18_RE.search(body))
     has_small = bool(_SMALL_CBM_RE.search(body))
+    has_non_dump = bool(_NON_DUMP_EQUIPMENT_RE.search(body))
     has_truck = bool(_DUMP_TRUCK_RE.search(body)) or ("dump truck" in (group_name or "").lower())
     has_rent = bool(_RENTAL_OFFER_RE.search(body))
     has_sale = bool(_SALE_ONLY_RE.search(body))
+
+    if has_non_dump and not bool(_DUMP_TRUCK_RE.search(body)):
+        return False, "non-dump-truck heavy equipment (mixer/tanker)"
 
     if has_sale and not has_rent:
         return False, "for sale only (no rental offer)"
@@ -246,7 +264,7 @@ def heuristic_screen_post(text: str, group_name: str = "") -> tuple[bool | None,
         return True, "explicit 18 CBM dump truck for rent"
 
     if has_18 and has_rent:
-        return True, "explicit 18 CBM rental offer"
+        return None, "18 CBM rental offer without explicit dump truck keyword — check via LLM"
 
     if has_truck and has_rent:
         return None, "dump truck for rent without explicit 18 CBM — verify via LLM or inquiry"
@@ -315,16 +333,21 @@ def _operator_tokens(name: str) -> set[str]:
 
 
 def is_duplicate_operator(a: str, b: str) -> bool:
+    """True when two names refer to the same operator; blocks single-token personal-name collisions."""
     na, nb = (a or "").strip(), (b or "").strip()
     if not na or not nb:
         return False
     if na.lower() == nb.lower():
         return True
     ta, tb = _operator_tokens(na), _operator_tokens(nb)
-    if not ta or not tb or not (ta & tb):
+    overlap = ta & tb
+    if not overlap:
+        return False
+    # Require >=2 overlapping non-stopword tokens so "Juan" never collides with "Juan Hauling"
+    if len(overlap) < 2:
         return False
     union = ta | tb
-    return (len(ta & tb) / len(union)) >= 0.7 or ta == tb
+    return (len(overlap) / len(union)) >= 0.65 or ta == tb
 
 
 def load_approved_rules(playbook_path: Path = DEFAULT_PLAYBOOK) -> list[str]:

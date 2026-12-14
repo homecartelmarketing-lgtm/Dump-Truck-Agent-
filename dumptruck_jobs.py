@@ -164,6 +164,15 @@ def run_drive(args: argparse.Namespace) -> dict[str, Any]:
         "stop": "",
     }
 
+    prot_cd, prot_why = dumptruck_state.is_protected_cooldown_active(state)
+    if prot_cd and not getattr(args, "ignore_pause", False):
+        snap["skipped"] = True
+        snap["stop"] = f"cooldown active: {prot_why}"
+        status_path.parent.mkdir(parents=True, exist_ok=True)
+        status_path.write_text(json.dumps(snap, indent=2) + "\n", encoding="utf-8")
+        log_line("DRIVE", f"Skipped cycle (protected checkpoint lock: {prot_why})", base_dir=base_dir)
+        return snap
+
     if paused and args.send and not getattr(args, "ignore_pause", False):
         snap["skipped"] = True
         snap["stop"] = why
@@ -296,6 +305,10 @@ def cmd_harvest(args: argparse.Namespace) -> int:
 def cmd_watch(args: argparse.Namespace) -> int:
     state = dumptruck_state.load_state()
     state = maybe_recover_login_cooldown(state, BASE_DIR, int(args.port), getattr(args, "profile_dir", ""))
+    prot_cd, prot_why = dumptruck_state.is_protected_cooldown_active(state)
+    if prot_cd and not getattr(args, "ignore_pause", False):
+        log_line("WATCH", f"Skipped watch (protected checkpoint lock: {prot_why})")
+        return 0
     paused, why = dumptruck_safety.is_automation_paused(BASE_DIR, state)
     if paused and args.send and not getattr(args, "ignore_pause", False):
         log_line("WATCH", f"Skipped live watch (paused: {why})")
