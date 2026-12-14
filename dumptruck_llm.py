@@ -559,13 +559,14 @@ def qualify_post(
         }
 
     prompt = (
-        "Decide if this Facebook Group post is a genuine OFFER of a 10-wheeler standard DUMP TRUCK (NOT wing type / NOT wing van) "
-        "with capacity 18 CBM or ABOVE (>= 18 CBM, e.g. 18, 20, 22, 24 CBM — bigger than 18 CBM is even better) FOR RENT in the Philippines "
-        "(target budget <= PHP 15,000).\n"
-        "Reject if: wing van / wing type / wing body / closed van, someone is LOOKING FOR (LF) trucks to rent, selling trucks only (not renting), "
-        "hiring drivers, selling parts, or only offering small trucks (< 18 CBM, 4W/6W).\n"
+        "Decide if this Facebook Group post is a genuine OFFER of a 10-wheeler (or heavy-duty) standard DUMP TRUCK (NOT wing type / NOT wing van) "
+        "FOR RENT in the Philippines with capacity >= 18 CBM (18, 20, 22, 24+ CBM — bigger than 18 CBM is even better, target budget <= PHP 15,000).\n"
+        "IMPORTANT: If the post offers a 10-wheeler (10W) standard dump truck (e.g. HOWO, Shacman, FAW, Sinotruk, Isuzu Giga, Hino) FOR RENT "
+        "and does NOT specify a small capacity (< 18 CBM), set qualified=true with capacity_cbm='' so our agent can message them to confirm >= 18 CBM and <= PHP 15,000.\n"
+        "Reject ONLY if: wing van / wing type / wingbody / closed van, someone is LOOKING FOR (LF) trucks to rent, selling trucks only (not renting), "
+        "hiring drivers, selling parts, or explicitly small trucks (< 18 CBM, 4W/6W/mini-dump/elf/forward).\n"
         "Return strict JSON ONLY with keys: qualified (bool), confidence (high/medium/low), "
-        "capacity_cbm (string e.g. '18' or '20'), truck_type (string e.g. 'HOWO 10W'), unit_count (string), location (string), reason (string).\n\n"
+        "capacity_cbm (string e.g. '18', '20', or '' if unstated), truck_type (string e.g. 'HOWO 10W'), unit_count (string), location (string), reason (string).\n\n"
         f"GROUP: {group_name}\nAUTHOR: {author}\nPOST:\n{text[:2000]}"
     )
     try:

@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$Profile = "dump-truck-agent",
     [string]$Deliver = "local",
     [switch]$ForceUpdate

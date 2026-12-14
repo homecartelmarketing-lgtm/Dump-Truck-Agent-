@@ -97,6 +97,19 @@ def test_qualify_post_rejects_under_18cbm_and_wing_type_from_llm(monkeypatch):
     assert res_ok["qualified"] is True
     assert res_ok["capacity_cbm"] == "18"
 
+    # Unstated CBM on a 10-wheeler HOWO standard dump truck rental should qualify so we can ask in DM
+    monkeypatch.setattr(
+        dumptruck_llm,
+        "call_llm_text",
+        lambda *a, **kw: '{"qualified": true, "confidence": "medium", "capacity_cbm": "", "truck_type": "HOWO 10W Dump Truck", "reason": "10-wheeler standard dump truck for rent; verify >= 18 CBM in DM"}',
+    )
+    res_unstated = dumptruck_llm.qualify_post(
+        {"post_text": "FOR RENT: HOWO 10 wheeler dump truck available Bulacan PM for rate", "group_name": "Dumptruck For Rent Philippines"},
+        use_llm=True,
+    )
+    assert res_unstated["qualified"] is True
+    assert res_unstated["capacity_cbm"] == ""
+
 
 def test_inbox_negotiates_down_when_rate_above_15k(tmp_path: Path):
     import dumptruck_agent

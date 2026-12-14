@@ -109,12 +109,12 @@ TARGET_PRICE_PHP = 15000
 MIN_CAPACITY_CBM = 18
 
 DEFAULT_SEARCH_QUERIES = [
-    "10 wheeler 18 cbm dump truck for rent",
-    "10 wheeler 20 cbm dump truck for rent",
-    "10 wheeler 22 cbm dump truck for rent",
-    "18bm 10 wheeler dump truck for rent",
-    "howo 10 wheeler 18 cbm dump truck for rent",
-    "shacman 10 wheeler dump truck for rent",
+    "18cbm dump truck for rent",
+    "10 wheeler dump truck for rent",
+    "howo dump truck for rent",
+    "20 cbm dump truck for rent",
+    "dump truck for rent 10 wheeler",
+    "shacman dump truck for rent",
 ]
 
 
@@ -809,16 +809,15 @@ def normalize_scraped_post(raw_post: dict[str, Any], default_group_name: str = "
 
     raw_author_url = str(raw_post.get("author_profile_url") or "")
     author_url = dumptruck_safety.normalize_fb_post_url(raw_author_url)
-    messenger_tid = ""
+    profile_uid = ""
     m_grp_user = re.search(r"/groups/[^/]+/user/(\d+)", raw_author_url)
     if m_grp_user:
-        uid = m_grp_user.group(1)
-        author_url = f"https://www.facebook.com/profile.php?id={uid}"
-        messenger_tid = uid
+        profile_uid = m_grp_user.group(1)
+        author_url = f"https://www.facebook.com/profile.php?id={profile_uid}"
     else:
         m_prof_id = re.search(r"profile\.php\?id=(\d+)", raw_author_url)
         if m_prof_id:
-            messenger_tid = m_prof_id.group(1)
+            profile_uid = m_prof_id.group(1)
 
     return {
         "post_url": post_url,
@@ -826,7 +825,8 @@ def normalize_scraped_post(raw_post: dict[str, Any], default_group_name: str = "
         "group_name": str(raw_post.get("group_name") or default_group_name).strip(),
         "author_name": str(raw_post.get("author_name") or "").strip(),
         "author_profile_url": author_url,
-        "messenger_thread_id": messenger_tid,
+        "profile_uid": profile_uid,
+        "messenger_thread_id": "",
         "post_text": str(raw_post.get("post_text") or "").strip(),
     }
 
@@ -1177,21 +1177,45 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
             return hits
 
         async with CDPSession(tab["webSocketDebuggerUrl"]) as cdp:
-            # 1. Global Facebook post search (catches posts across all public/joined groups!)
+            # 1. Global Facebook post search (short high-yield PH queries + deeper incremental scroll)
             if include_global:
-                enc = urllib.parse.quote(query)
-                g_url = f"https://www.facebook.com/search/posts/?q={enc}"
-                url = await cdp.navigate(g_url, wait_s=4.0)
-                url, txt = await cdp.page_url_and_text()
-                gate = _handle_fb_gate(state, url, page_text=txt, context=f"global-search:{query}", state_path=state_path)
-                if gate:
-                    return added_leads, gate
-                raw_posts = await _scroll_and_extract_posts(cdp, scrolls=scrolls)
-                hits = await _ingest_posts(raw_posts)
-                print(f"  [Global FB Search '{query}'] Scanned {len(raw_posts)} posts -> +{hits} new >=18 CBM leads.", flush=True)
+                queries_to_run = [query]
+                if not getattr(args, "single_query", False):
+                    for q_extra in DEFAULT_SEARCH_QUERIES:
+                        if q_extra.lower() != query.lower() and len(queries_to_run) < 3:
+                            queries_to_run.append(q_extra)
+                for q_cur in queries_to_run:
+                    enc = urllib.parse.quote(q_cur)
+                    g_url = f"https://www.facebook.com/search/posts/?q={enc}"
+                    url = await cdp.navigate(g_url, wait_s=4.0)
+                    url, txt = await cdp.page_url_and_text()
+                    gate = _handle_fb_gate(state, url, page_text=txt, context=f"global-search:{q_cur}", state_path=state_path)
+                    if gate:
+                        return added_leads, gate
+                    raw_posts = await _scroll_and_extract_posts(cdp, scrolls=max(4, scrolls))
+                    hits = await _ingest_posts(raw_posts)
+                    # Auto-capture newly discovered dump-truck groups from matching posts
+                    new_grp_cands = [
+                        {"Group_URL": p["group_url"], "Group_Name": p["group_name"], "Source": "post-hit"}
+                        for p in raw_posts
+                        if p.get("group_url")
+                    ]
+                    if new_grp_cands:
+                        groups, g_add = merge_groups(groups, new_grp_cands)
+                        if g_add:
+                            save_groups_csv(groups_csv, groups)
+                    print(f"  [Global FB Search '{q_cur}'] Scanned {len(raw_posts)} posts -> +{hits} new >=18 CBM leads.", flush=True)
 
-            # 2. Scan individual active Facebook Groups (round-robin across all discovered groups)
-            active_groups = [g for g in groups if (g.get("Status") or "Active").lower() == "active"]
+            # 2. Scan individual active Public/Joined Facebook Groups (auto-skip already-known unjoined Private groups)
+            active_groups = [
+                g
+                for g in groups
+                if (g.get("Status") or "Active").lower() == "active"
+                and not (
+                    (g.get("Privacy") or "").lower() == "private"
+                    and "unjoined private" in (g.get("Notes") or "").lower()
+                )
+            ]
             if active_groups and max_groups > 0:
                 start_idx = int(state.get("group_scan_index") or 0) % len(active_groups)
                 to_scan = [active_groups[(start_idx + i) % len(active_groups)] for i in range(min(max_groups, len(active_groups)))]
@@ -1264,6 +1288,26 @@ async def _post_comment_on_current_page(cdp: CDPSession, comment_text: str, *, s
     return True, "sent" if send else "dry_run_filled"
 
 
+async def _locate_messenger_composer(cdp: CDPSession) -> dict[str, Any]:
+    focus_dm_js = """(function(){
+      var boxes = Array.prototype.slice.call(document.querySelectorAll('div[role="textbox"][contenteditable="true"], div[data-lexical-editor="true"][contenteditable="true"]'));
+      for (var i = boxes.length - 1; i >= 0; i--) {
+        var al = (boxes[i].getAttribute('aria-label') || '').toLowerCase();
+        var ph = (boxes[i].getAttribute('aria-placeholder') || '').toLowerCase();
+        if (al.indexOf('message') !== -1 || ph.indexOf('message') !== -1 || al === 'aa') {
+          var r = boxes[i].getBoundingClientRect();
+          if (r.width > 40 && r.height > 10) {
+            boxes[i].focus();
+            return { ok: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+          }
+        }
+      }
+      return { ok: false };
+    })()"""
+    res = await cdp.eval(focus_dm_js)
+    return res if isinstance(res, dict) else {"ok": False}
+
+
 async def _send_messenger_dm_from_profile_or_thread(
     cdp: CDPSession,
     profile_url: str,
@@ -1275,7 +1319,12 @@ async def _send_messenger_dm_from_profile_or_thread(
     state_path: Path = dumptruck_state.DEFAULT_STATE_FILE,
     context: str = "dm",
 ) -> tuple[bool, str, str]:
-    """Open Facebook Messenger chat strictly via facebook.com (never messenger.com), fill & optionally send."""
+    """Open Facebook Messenger chat strictly via facebook.com (never messenger.com), fill & optionally send.
+
+    If an existing `thread_id` opens without a composer, automatically falls back to `profile_url` -> Message button.
+    """
+    dm_box: dict[str, Any] = {"ok": False}
+
     if thread_id:
         target_url = f"https://www.facebook.com/messages/t/{thread_id}"
         await cdp.navigate(target_url, wait_s=4.0)
@@ -1285,22 +1334,23 @@ async def _send_messenger_dm_from_profile_or_thread(
             if gate:
                 return False, f"gate:{gate}", thread_id
         await _dismiss_fb_scam_modal(cdp)
-    elif profile_url and dumptruck_safety.is_allowed_facebook_url(profile_url):
-        await cdp.navigate(profile_url, wait_s=4.0)
+        dm_box = await _locate_messenger_composer(cdp)
+
+    if not dm_box.get("ok") and profile_url and dumptruck_safety.is_allowed_facebook_url(profile_url):
+        await cdp.navigate(profile_url, wait_s=4.5)
         if state is not None:
             u, t = await cdp.page_url_and_text()
             gate = _handle_fb_gate(state, u, page_text=t, context=context, state_path=state_path)
             if gate:
                 return False, f"gate:{gate}", thread_id
-        # Click "Message" button on profile/page
         click_msg_js = """(function(){
           var btns = Array.prototype.slice.call(document.querySelectorAll('div[role="button"], a[role="button"]'));
           for (var i = 0; i < btns.length; i++) {
             var t = (btns[i].innerText || '').trim().toLowerCase();
             var al = (btns[i].getAttribute('aria-label') || '').trim().toLowerCase();
-            if (t === 'message' || al === 'message' || t === 'send message') {
+            if (t === 'message' || al === 'message' || t === 'send message' || al === 'send message') {
               var r = btns[i].getBoundingClientRect();
-              if (r.width > 20 && r.height > 10) {
+              if (r.width > 20 && r.height > 10 && r.top > 80) {
                 return { ok: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
               }
             }
@@ -1318,26 +1368,9 @@ async def _send_messenger_dm_from_profile_or_thread(
             if gate:
                 return False, f"gate:{gate}", thread_id
         await _dismiss_fb_scam_modal(cdp)
-    else:
-        return False, "no_profile_or_thread", thread_id
+        dm_box = await _locate_messenger_composer(cdp)
 
-    # Locate Messenger composer box
-    focus_dm_js = """(function(){
-      var boxes = Array.prototype.slice.call(document.querySelectorAll('div[role="textbox"][contenteditable="true"]'));
-      for (var i = boxes.length - 1; i >= 0; i--) {
-        var al = (boxes[i].getAttribute('aria-label') || '').toLowerCase();
-        if (al.indexOf('message') !== -1 || al === 'aa') {
-          var r = boxes[i].getBoundingClientRect();
-          if (r.width > 40 && r.height > 10) {
-            boxes[i].focus();
-            return { ok: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
-          }
-        }
-      }
-      return { ok: false };
-    })()"""
-    dm_box = await cdp.eval(focus_dm_js)
-    if not isinstance(dm_box, dict) or not dm_box.get("ok"):
+    if not dm_box.get("ok"):
         return False, "messenger_composer_not_found", thread_id
 
     await cdp.click_point(dm_box["x"], dm_box["y"])

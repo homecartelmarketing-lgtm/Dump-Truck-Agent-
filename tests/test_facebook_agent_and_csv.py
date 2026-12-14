@@ -225,5 +225,7 @@ def test_normalize_scraped_post_extracts_user_id_and_pcb_post_url():
     )
     assert post["post_url"] == "https://www.facebook.com/groups/2616725838378974/posts/1119697484347215"
     assert post["author_profile_url"] == "https://www.facebook.com/profile.php?id=100089209225832"
-    assert post["messenger_thread_id"] == "100089209225832"
+    assert post["profile_uid"] == "100089209225832"
+    # Cold uncontacted lead must NOT pre-populate Messenger_Thread_ID (opens profile -> Message button instead)
+    assert post["messenger_thread_id"] == ""
 
