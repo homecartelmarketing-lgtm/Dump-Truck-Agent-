@@ -1,0 +1,143 @@
+"""Persistent JSON state store for Dump Truck Agent Facebook automation."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import time
+from pathlib import Path
+from typing import Any
+
+BASE_DIR = Path(__file__).resolve().parent
+DEFAULT_STATE_FILE = BASE_DIR / "data" / "dumptruck_state.json"
+PROTECTED_COOLDOWN_REASONS = ("facebook_checkpoint", "facebook_account_restricted")
+
+
+def _default_state() -> dict[str, Any]:
+    return {
+        "last_hash": {},
+        "reply_counts_by_day": {},
+        "engage_counts_by_day": {},
+        "followup_sent": {},
+        "thread_to_lead": {},
+        "claimed_posts": {},
+        "needs_human": [],
+        "transcripts": [],
+        "keyword_index": 0,
+        "group_scan_index": 0,
+        "variant_index": 0,
+        "pause_until": 0.0,
+        "pause_reason": "",
+    }
+
+
+def load_state(state_path: Path = DEFAULT_STATE_FILE) -> dict[str, Any]:
+    state_path = Path(state_path)
+    base = _default_state()
+    if not state_path.exists():
+        return base
+    try:
+        raw = json.loads(state_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("State JSON root must be an object")
+        for k, v in base.items():
+            raw.setdefault(k, v)
+        return raw
+    except Exception:
+        backup = state_path.with_suffix(state_path.suffix + ".corrupt")
+        try:
+            shutil.copy2(state_path, backup)
+        except Exception:
+            pass
+        return base
+
+
+def save_state(state: dict[str, Any], state_path: Path = DEFAULT_STATE_FILE) -> None:
+    state_path = Path(state_path)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = state_path.with_suffix(state_path.suffix + ".tmp")
+    tmp.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, state_path)
+
+
+def set_cooldown(state: dict[str, Any], minutes: int = 60, reason: str = "") -> None:
+    state["pause_until"] = time.time() + max(1, minutes) * 60
+    state["pause_reason"] = reason or "cooldown"
+
+
+def is_cooldown_active(state: dict[str, Any], now: float | None = None) -> tuple[bool, str]:
+    until = float(state.get("pause_until") or 0.0)
+    cur = time.time() if now is None else now
+    if until > cur:
+        mins_left = max(1, int((until - cur) / 60) + 1)
+        reason = str(state.get("pause_reason") or "cooldown")
+        return True, f"{reason} ({mins_left}m remaining)"
+    return False, ""
+
+
+def clear_cooldown_safe(state: dict[str, Any], *, force: bool = False) -> tuple[bool, str]:
+    """Clear cooldown unless a 24h Facebook checkpoint/restriction lock is active (requires force=True)."""
+    reason = str(state.get("pause_reason") or "")
+    if reason in PROTECTED_COOLDOWN_REASONS and not force:
+        return (
+            False,
+            f"Refused to clear {reason} lock automatically. "
+            "Resolve the Facebook checkpoint or restriction manually in Chrome :9227 first, then pass force=True.",
+        )
+    state["pause_until"] = 0.0
+    state["pause_reason"] = ""
+    return True, f"Cleared cooldown ({reason or 'none'})."
+
+
+def is_post_claimed(state: dict[str, Any], post_key: str, channel: str) -> bool:
+    claimed = state.get("claimed_posts") or {}
+    channels = claimed.get(post_key) or {}
+    return bool(channels.get(channel))
+
+
+def claim_post_engagement(state: dict[str, Any], post_key: str, channel: str) -> bool:
+    """Atomically mark `(post_key, channel)` as claimed in state BEFORE sending. Returns False if already claimed."""
+    claimed = state.setdefault("claimed_posts", {})
+    channels = claimed.setdefault(post_key, {})
+    if channels.get(channel):
+        return False
+    channels[channel] = time.strftime("%Y-%m-%d %H:%M:%S")
+    return True
+
+
+def daily_reply_count(state: dict[str, Any], thread_id: str, day: str) -> int:
+    by_day = state.setdefault("reply_counts_by_day", {})
+    return int(by_day.get(day, {}).get(str(thread_id), 0))
+
+
+def record_reply_sent(state: dict[str, Any], thread_id: str, day: str) -> int:
+    by_day = state.setdefault("reply_counts_by_day", {})
+    day_map = by_day.setdefault(day, {})
+    key = str(thread_id)
+    day_map[key] = int(day_map.get(key, 0)) + 1
+    return day_map[key]
+
+
+def daily_engage_count(state: dict[str, Any], day: str) -> int:
+    by_day = state.setdefault("engage_counts_by_day", {})
+    return int(by_day.get(day, 0))
+
+
+def record_engage_sent(state: dict[str, Any], day: str) -> int:
+    by_day = state.setdefault("engage_counts_by_day", {})
+    by_day[day] = int(by_day.get(day, 0)) + 1
+    return by_day[day]
+
+
+def append_transcript(state: dict[str, Any], entry: dict[str, Any], max_items: int = 50) -> None:
+    items = state.setdefault("transcripts", [])
+    items.append(entry)
+    if len(items) > max_items:
+        del items[:-max_items]
+
+
+def flag_needs_human(state: dict[str, Any], item: dict[str, Any], max_items: int = 100) -> None:
+    items = state.setdefault("needs_human", [])
+    items.append(item)
+    if len(items) > max_items:
+        del items[:-max_items]
