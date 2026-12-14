@@ -1208,6 +1208,16 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
                     if gate:
                         stop_reason = gate
                         break
+                    low_txt = txt.lower()
+                    if "this group is private" in low_txt or ("private group" in low_txt and "join group" in low_txt):
+                        grp["Privacy"] = "Private"
+                        grp["Notes"] = "Unjoined private group — join manually in Chrome :9227 to scan"
+                        grp["Last_Scanned"] = today
+                        save_groups_csv(groups_csv, groups)
+                        print(f"  [Group '{grp.get('Group_Name', gid)[:40]}'] Private (not joined yet) — skipped.", flush=True)
+                        continue
+                    if "public group" in low_txt:
+                        grp["Privacy"] = "Public"
                     raw_posts = await _scroll_and_extract_posts(
                         cdp,
                         scrolls=max(2, scrolls),

@@ -576,8 +576,8 @@ def qualify_post(
             cap = _sanitize_llm_quote_field("Truck_Capacity_CBM", parsed.get("capacity_cbm")) or rx["Truck_Capacity_CBM"] or ("18" if heur else "")
             truck_type = str(parsed.get("truck_type") or rx["Truck_Type"])
             llm_reason = str(parsed.get("reason") or reason)
-            # Enforce NO wing type & >=18 CBM minimum strictly
-            if is_wing_type_text(f"{truck_type} {llm_reason} {text}"):
+            # Enforce NO wing type & >=18 CBM minimum strictly (never scan llm_reason which may say "not a wing van")
+            if is_wing_type_text(f"{truck_type} {text}"):
                 q_flag = False
                 llm_reason = "wing-type / wing van excluded"
             if q_flag and cap:

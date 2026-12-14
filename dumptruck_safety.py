@@ -263,9 +263,16 @@ def is_relevant_dumptruck_group(group_name: str, group_url: str = "") -> tuple[b
     return True, "relevant dump truck / heavy equipment group"
 
 
+_NEGATED_WING_RE = re.compile(
+    r"\b(?:not(?:\s+a)?|no|hindi|non[\-\s]?)\s*(?:wing\s*van|wingvan|wing[\-\s]?type|wingtype|wing[\-\s]?body|wingbody|closed\s*van)\b",
+    re.I,
+)
+
+
 def is_wing_type_text(text: str) -> bool:
-    """True if text describes a wing van / wing-type / closed van truck (strictly excluded)."""
-    return bool(_WING_TYPE_RE.search(text or ""))
+    """True if text describes a wing van / wing-type / closed van truck (ignores negated 'not wing type' / 'hindi wing')."""
+    cleaned = _NEGATED_WING_RE.sub(" ", text or "")
+    return bool(_WING_TYPE_RE.search(cleaned))
 
 
 def heuristic_screen_post(text: str, group_name: str = "") -> tuple[bool | None, str]:

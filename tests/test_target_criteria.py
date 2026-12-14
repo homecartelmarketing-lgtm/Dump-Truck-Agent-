@@ -84,6 +84,19 @@ def test_qualify_post_rejects_under_18cbm_and_wing_type_from_llm(monkeypatch):
     )
     assert res_wing["qualified"] is False
 
+    # Regression: LLM reason saying "NOT a wing van" must NEVER falsely reject a valid dump truck!
+    monkeypatch.setattr(
+        dumptruck_llm,
+        "call_llm_text",
+        lambda *a, **kw: '{"qualified": true, "confidence": "high", "capacity_cbm": "18", "truck_type": "HOWO 10W Dump Truck", "reason": "Confirmed 10-wheeler 18 CBM standard dump truck, not wing van"}',
+    )
+    res_ok = dumptruck_llm.qualify_post(
+        {"post_text": "10 wheeler HOWO dump truck for rent Pampanga (hindi wing type)", "group_name": "Dump Truck PH"},
+        use_llm=True,
+    )
+    assert res_ok["qualified"] is True
+    assert res_ok["capacity_cbm"] == "18"
+
 
 def test_inbox_negotiates_down_when_rate_above_15k(tmp_path: Path):
     import dumptruck_agent
