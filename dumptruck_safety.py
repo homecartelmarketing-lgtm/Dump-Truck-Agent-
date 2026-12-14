@@ -236,6 +236,7 @@ _GROUP_INCLUDE_RE = re.compile(
 _GROUP_EXCLUDE_RE = re.compile(
     r"\b(?:lipat[\-\s]?bahay|spare\s*parts|truckspotters?|driver(?:s)?\s*(?:&|and)?\s*helper|"
     r"driver\s+hiring|job\s+hiring|urgent\s+hiring|dropside|backload|cargo\s+truck|"
+    r"surplus|bentahan|junk\s*shop|disposal|"
     r"elf\s+truck|mini\s*dump(?:truck)?|for\s+sale\s*!?\s*$|for\s+sale\s*\(philippines\)|for\s+sale\s+philippines)\b",
     re.I,
 )
