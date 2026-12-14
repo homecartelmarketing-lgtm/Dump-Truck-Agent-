@@ -1,0 +1,17 @@
+# Dump Truck Rental Requirements (Editable Fixed Buyer Facts)
+# Edit any line below anytime — dumptruck_llm.py and dumptruck_agent.py read this file dynamically.
+
+REQUIRED_TRUCK: 18 CBM (18bm / 18 cubic meter) Dump Truck (10-wheeler or 12-wheeler, heavy-duty)
+UNITS_NEEDED: Open / flexible (please confirm how many 18 CBM units are currently available)
+PROJECT_LOCATION: Philippines — [EDIT: ilagay ang exact site / province / quarry-to-site route kung finalized na]
+RENTAL_DURATION: Open — looking for competitive monthly, daily, per-trip, or per-CBM rental options
+LEASE_PREFERENCE: Please quote both Dry Lease (bare truck) and Wet Lease (with driver & diesel) if available
+HAULING_MATERIAL: General construction / earthworks / aggregates / panambak hauling (confirm accepted materials)
+REQUIRED_QUOTE_ITEMS:
+- Exact dump box capacity (must be 18 CBM / 18bm; confirm 10W or 12W and brand e.g. HOWO, Shacman, FAW, Isuzu, Hino)
+- Rental rate in PHP (monthly, daily, per-trip, and/or per-CBM)
+- Inclusions: with/without driver, with/without diesel/fuel, maintenance/tires
+- Number of available 18 CBM units and earliest mobilization date
+- Current garage/unit location and mobilization/demobilization fee (if any)
+- Payment terms (deposit, weekly/bi-monthly/monthly billing, OR/invoice availability)
+COMMUNICATION_POLICY: Keep all initial inquiries, rate cards, and follow-ups strictly inside Facebook (Group comment + Facebook Messenger). Do not invent project site details that are not listed above; if asked for exact site or target budget not yet specified, politely say our project engineer/boss will confirm the exact site details once we compile available 18 CBM unit rates.

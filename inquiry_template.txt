@@ -1,0 +1,32 @@
+# Editable Facebook Outreach Templates (Rotated Variants)
+# Keep multiple natural variants so Facebook never sees identical copy-paste spam.
+# Supported placeholders: {capacity}, {location_hint}, {group_name}
+
+[COMMENT_1]
+Hi po, interested po kami sa 18 CBM dump truck for rent. Pwede po malaman monthly/daily/per-trip rate, kung may kasamang driver & diesel, ilan ang available units, at saan po location ng garahe? Nag-PM na rin po kami sa Messenger. Salamat!
+
+[COMMENT_2]
+Hello po! Naghahanap po kami ng 18 CBM dump truck for rent. Available pa po ba units niyo? Pa-PM po ng rate (dry or wet lease), unit count, at current location. Message po namin kayo sa Messenger, salamat po!
+
+[COMMENT_3]
+Good day po! Inquire lang po sa 18 CBM dump truck rental niyo. Magkano po rate per month / per day / per trip, kasama na po ba driver at diesel, at ilan units ready to deploy? Nag-send po kami ng PM sa Messenger.
+
+[COMMENT_4]
+Hi po, available pa po ba ang 18 CBM dump truck for rent? Pa-share po sana ng rental rate (with/without driver & fuel), kung ilang units available, at garage location. Nag-message na po kami sa Messenger, thank you!
+
+[DM_1]
+Hi po! Nakita po namin yung post niyo sa Facebook group tungkol sa 18 CBM dump truck for rent. Pwede po bang makahingi ng quote para sa comparison ng boss namin?
+1. Rate po (monthly / daily / per trip / per CBM)
+2. Kasama na po ba driver at diesel (wet lease) or bare unit lang (dry lease)?
+3. Ilang 18 CBM units po ang available, anong brand/wheeler (10W/12W), at saan po location ng units?
+4. Earliest availability at payment/mobilization terms po.
+Salamat po!
+
+[DM_2]
+Hello po! Inquiring po tungkol sa 18 CBM dump truck for rent na nakita namin sa FB group. May we ask po for your updated rental rates (monthly, daily, or per trip), kung included na ang driver at fuel, ilang 18 CBM units ang ready to deploy, at saan po nakagarahe ang mga truck? Salamat po!
+
+[DM_3]
+Good day po! Nagso-source po kami ng 18 CBM dump trucks for rent. Available pa po ba yung units niyo? Pa-share po sana ng: (1) PHP rate (monthly / daily / per trip), (2) dry vs wet lease details (driver & diesel), (3) unit count & brand (10W/12W), at (4) current location & payment terms. Thank you po!
+
+[DM_4]
+Hi po! Interested po kami mag-rent ng 18 CBM dump truck based sa post niyo sa Facebook group. Pwede po pa-send dito sa Messenger ng rate card o details — monthly/daily/per-trip rate, with or without driver & diesel, ilan available na 18 CBM units, at current location ng garahe? Salamat po!

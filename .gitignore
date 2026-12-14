@@ -1,0 +1,21 @@
+# Python & virtual environment
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Secrets & environment
+.env
+
+# Runtime state, logs, locks, digests
+data/
+*.lock
+*.log
+*.tmp
+
+# Superpowers inline execution scratch
+.superpowers/
+
+# OS files
+Thumbs.db
+.DS_Store
