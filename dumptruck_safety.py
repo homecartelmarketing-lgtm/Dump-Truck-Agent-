@@ -1,0 +1,368 @@
+"""Facebook safety guardrails, 18 CBM post screening, URL validation, and playbook I/O."""
+from __future__ import annotations
+
+import re
+import urllib.parse
+from pathlib import Path
+from typing import Any
+
+from dumptruck_state import is_cooldown_active
+
+BASE_DIR = Path(__file__).resolve().parent
+DEFAULT_PLAYBOOK = BASE_DIR / "docs" / "learned_playbook.md"
+MAX_REPLY_CHARS = 900
+MAX_COMMENT_CHARS = 420
+
+_CHECKPOINT_URL_CUES = (
+    "/checkpoint",
+    "/login/identify",
+    "/recover/",
+    "/account_status",
+    "/disabled",
+    "/help/contact/",
+    "checkpoint_src=",
+)
+
+_CHECKPOINT_TEXT_CUES = (
+    "you're temporarily blocked",
+    "you’re temporarily blocked",
+    "temporarily blocked from using this feature",
+    "we suspended your account",
+    "your account has been locked",
+    "confirm your identity",
+    "help us confirm it's you",
+    "enter the security code",
+    "complete a security check",
+    "we noticed unusual activity",
+    "you can't use this feature right now",
+)
+
+_LOGIN_URL_CUES = (
+    "/login",
+    "/login.php",
+    "login_attempt=",
+)
+
+_LOGIN_TEXT_CUES = (
+    "log in to facebook",
+    "email address or phone number",
+    "create new account",
+    "forgotten password",
+    "forgot password",
+)
+
+_CBM_18_RE = re.compile(
+    r"\b(?:18\s*(?:cbm|bm|cu\.?\s*m|cubic(?:\s*meters?)?|m3)|18\s*[-–to]+\s*2[02]\s*(?:cbm|bm))\b",
+    re.I,
+)
+_SMALL_CBM_RE = re.compile(
+    r"\b(?:[2-9]|1[0-5])\s*(?:cbm|bm|cu\.?\s*m|cubic)\b|\b(?:mini\s*dump|elf\s*dump|4\s*-?\s*wheeler|6\s*-?\s*wheeler|forward\s*dump)\b",
+    re.I,
+)
+_DUMP_TRUCK_RE = re.compile(
+    r"\b(?:dump\s*truck|dumptruck|tipper|howo|shacman|sinotruk|faw|10\s*-?\s*wheeler|12\s*-?\s*wheeler|10w|12w|hauling\s*truck)\b",
+    re.I,
+)
+_RENTAL_OFFER_RE = re.compile(
+    r"\b(?:for\s*rent|rental|pa-?rent|papa-?rent|available\s+(?:for\s+)?(?:rent|hauling|lease|deployment)|"
+    r"open\s+for\s+(?:rent|hauling|lease)|ready\s+to\s+deploy|dry\s*lease|wet\s*lease|"
+    r"monthly\s*rate|daily\s*rate|per\s*trip|per\s*cbm\s*hauling)\b",
+    re.I,
+)
+_LOOKING_FOR_RE = re.compile(
+    r"(?:^|\n|\s)(?:lf\s*[:\-]|looking\s+for\b|naghahanap\b|hanap\s+(?:po\s+)?(?:ng|kami)\b|"
+    r"in\s+need\s+of\b|urgently\s+need(?:ing|ed)?\b|need\s+\d+\s*(?:units?|dump|18\s*(?:cbm|bm)))",
+    re.I,
+)
+_SALE_ONLY_RE = re.compile(
+    r"\b(?:for\s*sale|selling|benta|binebenta|for\s*assume|assume\s*balance|cash\s+or\s+financing)\b",
+    re.I,
+)
+_NON_RENTAL_NOISE_RE = re.compile(
+    r"\b(?:urgent\s*hiring|hiring\s*[:\-]?\s*.*driver|driver\s*wanted|need\s*driver|"
+    r"spare\s*parts|tires?\s+for\s+sale|rc\s+dump\s+truck|diecast|toy\s+truck|scale\s+model)\b",
+    re.I,
+)
+
+_EXTERNAL_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.I)
+_OFFPLATFORM_REDIRECT_RE = re.compile(
+    r"\b(?:wa\.me/|t\.me/|whatsapp\s+me\s+at|add\s+me\s+on\s+(?:whatsapp|telegram|wechat|viber))\b",
+    re.I,
+)
+
+_AI_BOT_CUES = (
+    "thanks for messaging us",
+    "we try to be as responsive as possible",
+    "we received your message and appreciate",
+    "this is an automated reply",
+    "automatic reply",
+    "away right now",
+    "we'll get back to you soon",
+)
+
+_ACK_ONLY_RE = re.compile(
+    r"^(?:ok(?:ay)?|noted|cge|sige|ge|copy|copy\s+po|got\s+it|thanks|thank\s+you|ty|salamat|"
+    r"wait\s+lang|check\s+ko|checking|sure|po|noted\s+po|ok\s+po|sige\s+po|wait\s+po)"
+    r"(?:\s+(?:po|sir|ma'?am|boss|noted|thanks|salamat|wait|lang|check|ko)){0,4}[\s.!?,]*$",
+    re.I,
+)
+
+_PRICE_SIGNAL_RE = re.compile(
+    r"(?:php|₱|p\s*\d|(?:\b\d{2,3}\s*k\b)|\b\d{1,3},\d{3}\b|per\s*(?:day|month|trip|cbm|load)|/\s*(?:day|mo|month|trip|cbm))",
+    re.I,
+)
+
+_MEDIA_EXTS = (".pdf", ".xlsx", ".xls", ".csv", ".doc", ".docx", ".png", ".jpg", ".jpeg", ".webp")
+_ATTACHMENT_TEXT_CUE_RE = re.compile(
+    r"\b(?:attached|attachment|see\s+(?:the\s+)?(?:pdf|excel|file|rate\s*card|quotation|photo|pic)|"
+    r"sent\s+(?:you\s+)?(?:the\s+)?(?:pdf|excel|rate\s*card|quotation)\s*(?:file)?)\b",
+    re.I,
+)
+
+_OP_STOPWORDS = {
+    "trucking", "hauling", "services", "service", "rental", "rentals", "corp", "corporation",
+    "inc", "co", "ltd", "enterprises", "enterprise", "construction", "heavy", "equipment",
+    "dump", "truck", "trucks", "philippines", "ph", "the", "and", "of",
+}
+
+
+def is_allowed_facebook_url(url: str) -> bool:
+    """Strictly allow HTTPS facebook.com URLs only (blocks messenger.com direct nav & external URLs)."""
+    if not url or not isinstance(url, str):
+        return False
+    parsed = urllib.parse.urlparse(url.strip())
+    if parsed.scheme.lower() != "https":
+        return False
+    host = (parsed.hostname or "").lower()
+    return host == "facebook.com" or host.endswith(".facebook.com")
+
+
+def normalize_fb_group_url(url: str) -> tuple[str, str]:
+    """Return `(group_id_or_slug, canonical_group_url)` for a Facebook group URL, or `('', '')`."""
+    if not url:
+        return "", ""
+    raw = url.strip()
+    if raw.startswith("http://"):
+        raw = "https://" + raw[7:]
+    if not is_allowed_facebook_url(raw):
+        return "", ""
+    parsed = urllib.parse.urlparse(raw)
+    parts = [p for p in (parsed.path or "").split("/") if p]
+    if len(parts) < 2 or parts[0].lower() != "groups":
+        return "", ""
+    slug = parts[1].strip()
+    if not slug or slug.lower() in ("feed", "discover", "joins", "search", "create", "notifications"):
+        return "", ""
+    return slug, f"https://www.facebook.com/groups/{slug}/"
+
+
+def normalize_fb_post_url(url: str) -> str:
+    """Strip tracking params and normalize host to `https://www.facebook.com` for reliable dedupe."""
+    if not url:
+        return ""
+    raw = url.strip()
+    if raw.startswith("http://"):
+        raw = "https://" + raw[7:]
+    if not is_allowed_facebook_url(raw):
+        return ""
+    parsed = urllib.parse.urlparse(raw)
+    path = (parsed.path or "").rstrip("/")
+    if not path:
+        return ""
+    qs = urllib.parse.parse_qs(parsed.query)
+    keep_keys = [k for k in ("story_fbid", "id", "multi_permalinks") if k in qs]
+    clean_query = urllib.parse.urlencode([(k, qs[k][0]) for k in keep_keys]) if keep_keys else ""
+    base = f"https://www.facebook.com{path}"
+    return f"{base}?{clean_query}" if clean_query else base
+
+
+def extract_messenger_thread_id(url: str) -> str:
+    """Extract numeric thread ID from `facebook.com/messages/t/<id>` or `/messages/e2ee/t/<id>`."""
+    if not url:
+        return ""
+    m = re.search(r"/messages/(?:e2ee/)?t/(\d+)", str(url))
+    return m.group(1) if m else ""
+
+
+def is_facebook_checkpoint_url(url: str, page_text: str = "") -> bool:
+    u = (url or "").lower()
+    if any(cue in u for cue in _CHECKPOINT_URL_CUES):
+        return True
+    txt = (page_text or "").lower()
+    return any(cue in txt for cue in _CHECKPOINT_TEXT_CUES)
+
+
+def is_facebook_login_url(url: str, page_text: str = "") -> bool:
+    u = (url or "").lower()
+    if any(cue in u for cue in _LOGIN_URL_CUES):
+        return True
+    txt = (page_text or "").lower()
+    hits = sum(1 for cue in _LOGIN_TEXT_CUES if cue in txt)
+    return hits >= 2
+
+
+def is_automation_paused(base_dir: Path = BASE_DIR, state: dict[str, Any] | None = None) -> tuple[bool, str]:
+    pause_file = Path(base_dir) / "data" / "PAUSE_AUTOMATION"
+    if pause_file.exists():
+        return True, f"PAUSE_AUTOMATION file present ({pause_file})"
+    if state:
+        cd_active, cd_reason = is_cooldown_active(state)
+        if cd_active:
+            return True, f"cooldown active: {cd_reason}"
+    return False, ""
+
+
+def heuristic_screen_post(text: str, group_name: str = "") -> tuple[bool | None, str]:
+    """Deterministic pre-screen for Facebook Group posts offering 18 CBM dump trucks FOR RENT.
+
+    Returns:
+      (True, reason)  -> strong 18 CBM dump truck rental offer
+      (False, reason) -> clear reject (LF/looking for, for sale only, small truck only, job/parts)
+      (None, reason)  -> plausible dump truck rental without explicit CBM; send to LLM
+    """
+    body = (text or "").strip()
+    if not body or len(body) < 12:
+        return False, "empty or too-short post"
+
+    if _NON_RENTAL_NOISE_RE.search(body):
+        return False, "non-rental noise (hiring/parts/toy)"
+
+    if _LOOKING_FOR_RE.search(body):
+        return False, "looking for / renter post (not offering trucks)"
+
+    has_18 = bool(_CBM_18_RE.search(body))
+    has_small = bool(_SMALL_CBM_RE.search(body))
+    has_truck = bool(_DUMP_TRUCK_RE.search(body)) or ("dump truck" in (group_name or "").lower())
+    has_rent = bool(_RENTAL_OFFER_RE.search(body))
+    has_sale = bool(_SALE_ONLY_RE.search(body))
+
+    if has_sale and not has_rent:
+        return False, "for sale only (no rental offer)"
+
+    if has_small and not has_18:
+        return False, "small truck capacity only (not 18 CBM)"
+
+    if has_18 and has_rent and has_truck:
+        return True, "explicit 18 CBM dump truck for rent"
+
+    if has_18 and has_rent:
+        return True, "explicit 18 CBM rental offer"
+
+    if has_truck and has_rent:
+        return None, "dump truck for rent without explicit 18 CBM — verify via LLM or inquiry"
+
+    if has_18 and has_truck and not has_sale:
+        return None, "18 CBM dump truck mention without explicit rental keyword — check via LLM"
+
+    return False, "not an 18 CBM dump truck rental offer"
+
+
+def validate_outbound_reply(text: str, *, max_chars: int = MAX_REPLY_CHARS) -> tuple[bool, str]:
+    txt = (text or "").strip()
+    if not txt:
+        return False, "empty reply"
+    if len(txt) > max_chars:
+        return False, f"reply exceeds max length ({len(txt)} > {max_chars})"
+    if "```" in txt or "<tool_call>" in txt.lower():
+        return False, "malformed markdown/tool artifact in reply"
+    if _OFFPLATFORM_REDIRECT_RE.search(txt):
+        return False, "blocked off-platform redirect link/phrase"
+
+    for match in _EXTERNAL_URL_RE.finditer(txt):
+        raw_url = match.group(0).rstrip(".,);")
+        if not is_allowed_facebook_url(raw_url):
+            return False, f"blocked non-Facebook external URL ({raw_url})"
+
+    return True, ""
+
+
+def validate_outbound_comment(text: str, *, max_chars: int = MAX_COMMENT_CHARS) -> tuple[bool, str]:
+    return validate_outbound_reply(text, max_chars=max_chars)
+
+
+def is_ai_bot_message(text: str) -> bool:
+    low = (text or "").lower()
+    return any(cue in low for cue in _AI_BOT_CUES)
+
+
+def is_ack_only(text: str) -> bool:
+    txt = (text or "").strip()
+    if not txt or len(txt) > 90:
+        return False
+    if _PRICE_SIGNAL_RE.search(txt) or "?" in txt:
+        return False
+    return bool(_ACK_ONLY_RE.match(txt))
+
+
+def has_media_attachment(attachments: list[dict[str, Any]] | None, text: str = "") -> bool:
+    for item in attachments or []:
+        name = str(item.get("name") or item.get("url") or "").lower()
+        typ = str(item.get("type") or "").lower()
+        if typ in ("file", "pdf", "excel", "document", "image"):
+            return True
+        if any(ext in name for ext in _MEDIA_EXTS):
+            return True
+    if text and _ATTACHMENT_TEXT_CUE_RE.search(text):
+        return True
+    return False
+
+
+def _operator_tokens(name: str) -> set[str]:
+    raw = re.sub(r"[^0-9a-z ]", " ", (name or "").lower())
+    toks = {t for t in raw.split() if len(t) > 1}
+    distinct = toks - _OP_STOPWORDS
+    return distinct or toks
+
+
+def is_duplicate_operator(a: str, b: str) -> bool:
+    na, nb = (a or "").strip(), (b or "").strip()
+    if not na or not nb:
+        return False
+    if na.lower() == nb.lower():
+        return True
+    ta, tb = _operator_tokens(na), _operator_tokens(nb)
+    if not ta or not tb or not (ta & tb):
+        return False
+    union = ta | tb
+    return (len(ta & tb) / len(union)) >= 0.7 or ta == tb
+
+
+def load_approved_rules(playbook_path: Path = DEFAULT_PLAYBOOK) -> list[str]:
+    pb = Path(playbook_path)
+    if not pb.exists():
+        return []
+    lines = pb.read_text(encoding="utf-8").splitlines()
+    in_approved = False
+    rules: list[str] = []
+    for raw in lines:
+        s = raw.strip()
+        if s.startswith("### "):
+            in_approved = s[4:].strip().lower() == "approved rules"
+            continue
+        if in_approved and s.startswith("- "):
+            rule = s[2:].strip()
+            if rule and not rule.startswith("("):
+                rules.append(rule)
+    return rules
+
+
+def append_pending_proposal(
+    title: str,
+    rules: list[str],
+    evidence: str,
+    playbook_path: Path = DEFAULT_PLAYBOOK,
+) -> None:
+    pb = Path(playbook_path)
+    pb.parent.mkdir(parents=True, exist_ok=True)
+    if not pb.exists():
+        pb.write_text(
+            "# Dump Truck Agent Learned Playbook\n\n### Approved Rules\n\n### Pending Human Review\n",
+            encoding="utf-8",
+        )
+    existing = pb.read_text(encoding="utf-8")
+    if "### Pending Human Review" not in existing:
+        existing = existing.rstrip() + "\n\n### Pending Human Review\n"
+
+    bullet_block = "\n".join(f"- {r.strip()}" for r in rules if r.strip())
+    entry = f"\n#### {title}\n{bullet_block}\n- _Evidence:_ {evidence.strip()}\n"
+    pb.write_text(existing.rstrip() + "\n" + entry, encoding="utf-8")
