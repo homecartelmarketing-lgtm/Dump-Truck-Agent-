@@ -1,6 +1,16 @@
+---
+title: Dump Truck Agent Learned Playbook
+tags:
+  - dumptruck-agent
+  - playbook
+  - rules
+updated: 2026-12-14
+status: active
+---
+
 # Dump Truck Agent Learned Playbook
 
-Single source of truth for live Facebook Group outreach and Messenger negotiation rules.
+Single source of truth for live Facebook Group outreach and Messenger negotiation rules (linked from [[Dump Truck Agent - How It Works]] and [[Rental Specs & Pricing Rules]]).
 To approve a staged improvement, move the bullet(s) from **Pending Human Review** into **Approved Rules** (or click Approve in the Local Dashboard).
 
 ### Approved Rules
