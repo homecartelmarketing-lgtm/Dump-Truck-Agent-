@@ -87,10 +87,18 @@ def test_dashboard_state_and_endpoints(tmp_path: Path):
         assert st["playbook"]["approved_count"] == 1
         assert len(st["playbook"]["pending_rules"]) == 1
 
-        # 3. POST /api/pause and /api/resume toggle PAUSE_AUTOMATION
+        # 3. POST /api/pause blocks live action immediately with clear warning, then /api/resume unblocks
         code_p, res_p = _http_json(f"http://127.0.0.1:{port}/api/pause", method="POST", payload={})
         assert code_p == 200 and res_p["ok"] is True
         assert (tmp_path / "data" / "PAUSE_AUTOMATION").exists()
+
+        code_blocked, res_blocked = _http_json(
+            f"http://127.0.0.1:{port}/api/action",
+            method="POST",
+            payload={"action": "drive_live"},
+        )
+        assert code_blocked == 400
+        assert "paused" in res_blocked["message"].lower()
 
         code_r, res_r = _http_json(f"http://127.0.0.1:{port}/api/resume", method="POST", payload={})
         assert code_r == 200 and res_r["ok"] is True

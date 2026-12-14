@@ -281,6 +281,12 @@ def _spawn_action(base_dir: Path, action: str) -> tuple[bool, str]:
     py = base_dir / ".venv" / "Scripts" / "python.exe"
     exe = str(py) if py.exists() else sys.executable
 
+    if action in ("drive_live", "inbox_live"):
+        st = dumptruck_state.load_state(base_dir / "data" / "dumptruck_state.json")
+        paused, why = dumptruck_safety.is_automation_paused(base_dir, st)
+        if paused:
+            return False, f"Cannot run '{action}' while paused ({why}). Click Resume Sends first!"
+
     cmd_map: dict[str, list[str]] = {
         "launch": [exe, str(base_dir / "dumptruck_agent.py"), "launch"],
         "discover": [exe, str(base_dir / "dumptruck_jobs.py"), "discover", "--max-queries", "4", "--scrolls", "3"],
@@ -299,13 +305,19 @@ def _spawn_action(base_dir: Path, action: str) -> tuple[bool, str]:
         dumptruck_jobs.run_watchdog(base_dir=base_dir)
         return True, "Watchdog refreshed."
 
-    kwargs: dict[str, Any] = {"cwd": str(base_dir), "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    log_path = base_dir / "data" / "dumptruck_live.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_fh = log_path.open("a", encoding="utf-8")
+    kwargs: dict[str, Any] = {"cwd": str(base_dir), "stdout": log_fh, "stderr": log_fh}
     if sys.platform == "win32":
         kwargs["creationflags"] = (
             getattr(subprocess, "DETACHED_PROCESS", 0)
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         )
-    subprocess.Popen(cmd, **kwargs)
+    try:
+        subprocess.Popen(cmd, **kwargs)
+    finally:
+        log_fh.close()
     dumptruck_jobs.log_line("UI", f"Dispatched manual action '{action}'", base_dir=base_dir)
     return True, f"Started '{action}' in background. Check Live Logs for progress."
 
