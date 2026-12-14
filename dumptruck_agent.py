@@ -435,7 +435,20 @@ def _write_csv_atomic(path: Path, fieldnames: list[str], rows: list[dict[str, st
                 last_err = exc
                 time.sleep(0.08 * (attempt + 1))
         if last_err is not None:
-            raise last_err
+            # Fallback direct overwrite (handles Windows Defender locks on fresh .tmp files)
+            try:
+                with open(p, "w", encoding="utf-8", newline="") as fh:
+                    writer = csv.DictWriter(fh, fieldnames=fieldnames)
+                    writer.writeheader()
+                    for r in rows:
+                        writer.writerow({k: str(r.get(k) or "").strip() for k in fieldnames})
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                return
+            except PermissionError:
+                raise last_err
     except Exception:
         try:
             os.unlink(tmp_name)
@@ -461,7 +474,10 @@ def load_groups_csv(path: Path = DEFAULT_GROUPS_CSV) -> list[dict[str, str]]:
 
 
 def save_groups_csv(path: Path, rows: list[dict[str, str]]) -> None:
-    _write_csv_atomic(Path(path), GROUP_FIELDS, rows)
+    try:
+        _write_csv_atomic(Path(path), GROUP_FIELDS, rows)
+    except PermissionError:
+        print(f"  [Warn] {Path(path).name} is locked (open in Excel?) — skipping metadata write and continuing.", flush=True)
 
 
 def merge_groups(existing: list[dict[str, str]], discovered: list[dict[str, str]]) -> tuple[list[dict[str, str]], int]:
