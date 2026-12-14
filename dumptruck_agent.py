@@ -109,11 +109,13 @@ TARGET_PRICE_PHP = 15000
 MIN_CAPACITY_CBM = 18
 
 DEFAULT_SEARCH_QUERIES = [
-    "18cbm dump truck for rent",
-    "10 wheeler dump truck for rent",
-    "howo dump truck for rent",
+    "dump truck for rent",
     "20 cbm dump truck for rent",
-    "dump truck for rent 10 wheeler",
+    "10 wheeler dump truck for rent",
+    "18cbm dump truck for rent",
+    "dumptruck for rent",
+    "10w dump truck for rent",
+    "howo dump truck for rent",
     "shacman dump truck for rent",
 ]
 
@@ -269,7 +271,7 @@ class CDPSession:
 
     async def scroll_feed(self, steps: int = 3, pause_s: float = 2.0) -> None:
         for _ in range(max(1, steps)):
-            await self.eval("window.scrollBy(0, Math.floor(window.innerHeight * 0.85)); true;")
+            await self.eval("window.scrollBy(0, Math.floor(window.innerHeight * 1.45)); true;")
             await asyncio.sleep(pause_s + random.uniform(0.3, 1.1))
 
     async def click_point(self, x: float, y: float) -> None:
@@ -892,10 +894,10 @@ async def _extract_posts_from_page(cdp: CDPSession, default_group_name: str = ""
           if (!authorName) {
             var candName = (lt && lt.length >= 2 && lt.length <= 80) ? lt.split('\\n')[0].trim() : ((al && al.length >= 2 && al.length <= 80) ? al : '');
             var lowLt = candName.toLowerCase();
-            var isTimestamp = (!candName || lowLt === 'just now' || lowLt === 'yesterday' || lowLt === 'watch' || lowLt.indexOf('may be an image') !== -1 || lowLt.indexOf('no photo') !== -1 || (lowLt.length <= 4 && (lowLt.indexOf('h') !== -1 || lowLt.indexOf('m') !== -1 || lowLt.indexOf('d') !== -1 || lowLt.indexOf('w') !== -1)));
+            var isNoise = (!candName || lowLt === 'just now' || lowLt === 'yesterday' || lowLt === 'watch' || lowLt === 'active now' || lowLt === 'verified account' || lowLt.indexOf('online status') !== -1 || lowLt.indexOf('profile picture') !== -1 || lowLt.indexOf('may be an image') !== -1 || lowLt.indexOf('no photo') !== -1 || (lowLt.length <= 4 && (lowLt.indexOf('h') !== -1 || lowLt.indexOf('m') !== -1 || lowLt.indexOf('d') !== -1 || lowLt.indexOf('w') !== -1)));
             var isGrpUser = (h.indexOf('/groups/') !== -1 && h.indexOf('/user/') !== -1);
             var badHref = (h.indexOf('/groups/') !== -1 || h.indexOf('/photo') !== -1 || h.indexOf('/hashtag/') !== -1 || h.indexOf('/permalink') !== -1 || h.indexOf('/story.php') !== -1 || h.indexOf('/posts/') !== -1 || h.indexOf('/watch') !== -1 || h.indexOf('/reel') !== -1 || h.indexOf('/events') !== -1 || h.indexOf('/share') !== -1 || h.indexOf('/search/') !== -1);
-            var isProfile = !isTimestamp && (isGrpUser || h.indexOf('profile.php') !== -1 || (h.indexOf('facebook.com/') !== -1 && !badHref));
+            var isProfile = !isNoise && (isGrpUser || h.indexOf('profile.php') !== -1 || (h.indexOf('facebook.com/') !== -1 && !badHref));
             if (isProfile) {
               authorName = candName;
               authorUrl = h;
@@ -1224,9 +1226,10 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
 
                 for grp in to_scan:
                     gid = grp["Group_ID"]
-                    # Scan the group's main Discussion feed (recent posts) incrementally across virtualized scroll steps
-                    grp_feed_url = f"https://www.facebook.com/groups/{gid}/"
-                    url = await cdp.navigate(grp_feed_url, wait_s=4.5)
+                    # Use Facebook's targeted in-group search first so we hit dump-truck rental posts directly (not just pinned ads)
+                    grp_q = urllib.parse.quote("dump truck for rent")
+                    grp_search_url = f"https://www.facebook.com/groups/{gid}/search/?q={grp_q}"
+                    url = await cdp.navigate(grp_search_url, wait_s=4.5)
                     url, txt = await cdp.page_url_and_text()
                     gate = _handle_fb_gate(state, url, page_text=txt, context=f"group:{gid}", state_path=state_path)
                     if gate:
@@ -1244,10 +1247,32 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
                         grp["Privacy"] = "Public"
                     raw_posts = await _scroll_and_extract_posts(
                         cdp,
-                        scrolls=max(2, scrolls),
+                        scrolls=max(3, scrolls),
                         default_group_name=grp.get("Group_Name", gid),
                         default_group_url=grp.get("Group_URL", ""),
                     )
+                    # Fallback to main group discussion feed if in-group search returned 0 posts
+                    if not raw_posts:
+                        grp_feed_url = f"https://www.facebook.com/groups/{gid}/"
+                        url = await cdp.navigate(grp_feed_url, wait_s=4.0)
+                        url, txt = await cdp.page_url_and_text()
+                        gate = _handle_fb_gate(state, url, page_text=txt, context=f"group-feed:{gid}", state_path=state_path)
+                        if gate:
+                            stop_reason = gate
+                            break
+                        if "this group is private" in txt.lower() or ("private group" in txt.lower() and "join group" in txt.lower()):
+                            grp["Privacy"] = "Private"
+                            grp["Notes"] = "Unjoined private group — join manually in Chrome :9227 to scan"
+                            grp["Last_Scanned"] = today
+                            save_groups_csv(groups_csv, groups)
+                            print(f"  [Group '{grp.get('Group_Name', gid)[:40]}'] Private (not joined yet) — skipped.", flush=True)
+                            continue
+                        raw_posts = await _scroll_and_extract_posts(
+                            cdp,
+                            scrolls=max(2, scrolls - 1),
+                            default_group_name=grp.get("Group_Name", gid),
+                            default_group_url=grp.get("Group_URL", ""),
+                        )
                     hits = await _ingest_posts(raw_posts, group_row=grp)
                     grp["Last_Scanned"] = today
                     prev_hits = int(re.sub(r"[^0-9]", "", grp.get("Matching_Posts_Found") or "0") or 0)
@@ -1381,6 +1406,19 @@ async def _send_messenger_dm_from_profile_or_thread(
 
     cur_url = str(await cdp.eval("window.location.href") or "")
     captured_tid = dumptruck_safety.extract_messenger_thread_id(cur_url) or thread_id
+    if not captured_tid:
+        # When DMing from a profile floating chat dock, extract the thread ID from the chat header link if present
+        dock_tid = await cdp.eval(
+            """(function(){
+              var links = Array.prototype.slice.call(document.querySelectorAll('a[href*="/messages/"]'));
+              for (var i = links.length - 1; i >= 0; i--) {
+                var h = links[i].href || '';
+                if (h.indexOf('/messages/t/') !== -1 || h.indexOf('/messages/e2ee/t/') !== -1) return h;
+              }
+              return '';
+            })()"""
+        )
+        captured_tid = dumptruck_safety.extract_messenger_thread_id(str(dock_tid or "")) or ""
     return True, ("sent" if send else "dry_run_filled"), captured_tid
 
 

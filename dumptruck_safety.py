@@ -296,14 +296,20 @@ def heuristic_screen_post(text: str, group_name: str = "") -> tuple[bool | None,
     if _NOT_FOR_RENT_RE.search(body):
         return False, "explicitly not for rent / for sale only"
 
+    has_rent = bool(_RENTAL_OFFER_RE.search(body))
+
     if _LOOKING_FOR_RE.search(body):
-        return False, "looking for / renter post (not offering trucks)"
+        # Supplier ads often use rhetorical hooks like "FOR RENT! Naghahanap ng dump truck? Mura at ready to work!"
+        rhetorical_supplier = has_rent and bool(
+            re.search(r"naghahanap\s+(?:ba\s+)?(?:kayo\s+)?(?:ng\s+)?[^.\n]{0,80}\?", body, re.I)
+        )
+        if not rhetorical_supplier:
+            return False, "looking for / renter post (not offering trucks)"
 
     has_18_plus = bool(_CBM_18_RE.search(body))
     has_small = bool(_SMALL_CBM_RE.search(body))
     has_non_dump = bool(_NON_DUMP_EQUIPMENT_RE.search(body))
     has_truck = bool(_DUMP_TRUCK_RE.search(body)) or ("dump truck" in (group_name or "").lower())
-    has_rent = bool(_RENTAL_OFFER_RE.search(body))
     has_sale = bool(_SALE_ONLY_RE.search(body))
 
     if has_non_dump and not bool(_DUMP_TRUCK_RE.search(body)):

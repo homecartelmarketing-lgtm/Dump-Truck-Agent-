@@ -32,6 +32,16 @@ def test_wing_type_hard_rejected_and_18cbm_plus_accepted():
         ok, _ = dumptruck_safety.heuristic_screen_post(good)
         assert ok is True, f"Expected accept for >=18 CBM dump truck: {good}"
 
+    # Rhetorical supplier hook ("FOR RENT! Naghahanap ng dump truck?") must NOT be falsely rejected as renter LF
+    ok_rhet, _ = dumptruck_safety.heuristic_screen_post(
+        "HEAVY EQUIPMENT FOR RENT! Naghahanap ng 10 wheeler dump truck? Ready to work!"
+    )
+    assert ok_rhet is not False
+    ok_lf, _ = dumptruck_safety.heuristic_screen_post(
+        "Naghahanap po ng 18cbm dump truck for rent sa Bulacan ASAP"
+    )
+    assert ok_lf is False
+
 
 def test_grade_rental_lead_ranks_bigger_cbm_under_15k_highest():
     import dumptruck_agent
