@@ -83,7 +83,17 @@ def save_state(state: dict[str, Any], state_path: Path = DEFAULT_STATE_FILE) -> 
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(state, indent=2, ensure_ascii=False) + "\n")
-        os.replace(tmp_name, state_path)
+        last_err: OSError | None = None
+        for attempt in range(8):
+            try:
+                os.replace(tmp_name, state_path)
+                last_err = None
+                break
+            except PermissionError as exc:
+                last_err = exc
+                time.sleep(0.08 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
     except Exception:
         try:
             os.unlink(tmp_name)

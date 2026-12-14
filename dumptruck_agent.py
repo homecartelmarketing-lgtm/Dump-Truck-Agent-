@@ -424,7 +424,18 @@ def _write_csv_atomic(path: Path, fieldnames: list[str], rows: list[dict[str, st
             writer.writeheader()
             for r in rows:
                 writer.writerow({k: str(r.get(k) or "").strip() for k in fieldnames})
-        os.replace(tmp_name, p)
+        # Windows transient PermissionError when dashboard/watchdog reads the CSV at the same instant
+        last_err: OSError | None = None
+        for attempt in range(8):
+            try:
+                os.replace(tmp_name, p)
+                last_err = None
+                break
+            except PermissionError as exc:
+                last_err = exc
+                time.sleep(0.08 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
     except Exception:
         try:
             os.unlink(tmp_name)
@@ -1226,8 +1237,10 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
 
                 for grp in to_scan:
                     gid = grp["Group_ID"]
-                    # Use Facebook's targeted in-group search first so we hit dump-truck rental posts directly (not just pinned ads)
-                    grp_q = urllib.parse.quote("dump truck for rent")
+                    gname_low = (grp.get("Group_Name") or "").lower()
+                    # Inside dedicated dump-truck groups, short "for rent" matches far more owner posts than 4-word phrases
+                    in_group_term = "for rent" if ("dump" in gname_low or "10w" in gname_low or "10 &" in gname_low) else "dump truck for rent"
+                    grp_q = urllib.parse.quote(in_group_term)
                     grp_search_url = f"https://www.facebook.com/groups/{gid}/search/?q={grp_q}"
                     url = await cdp.navigate(grp_search_url, wait_s=4.5)
                     url, txt = await cdp.page_url_and_text()
