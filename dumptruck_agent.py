@@ -1,0 +1,1607 @@
+#!/usr/bin/env python3
+"""
+Facebook Groups & Messenger 18 CBM Dump Truck Rental Sourcing Agent
+Drives a dedicated logged-in Chrome instance via Chrome DevTools Protocol (CDP :9227).
+
+Commands:
+  launch          - Open dedicated Chrome profile on port 9227 for Facebook login
+  status          - Check CDP connection and summarize facebook_groups.csv + dumptruck_shortlist.csv
+  check-login     - Verify Facebook login & checkpoint status in Chrome :9227
+  discover-groups - Discover PH dump truck Facebook Groups (Search + Joined + groups.txt)
+  search          - Search ALL discovered FB Groups + global posts for 18 CBM dump trucks for rent
+  engage          - Dry-run (default) or live (--send --yes) Comment + Messenger DM outreach
+  inbox           - Watch Facebook Messenger + Message Requests, extract PHP rates, draft/send replies
+  reply           - Send one validated manual Messenger follow-up to an operator
+  auto            - One-step: discover groups (if empty) + search 18 CBM posts + engage
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import csv
+import datetime
+import hashlib
+import json
+import os
+import random
+import re
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import dumptruck_llm
+import dumptruck_lock
+import dumptruck_proxy
+import dumptruck_safety
+import dumptruck_state
+
+try:
+    import websockets
+except ImportError:
+    print("ERROR: Missing `websockets` package. Run via run_agent.bat or `pip install websockets`.", file=sys.stderr)
+    sys.exit(1)
+
+BASE_DIR = Path(__file__).resolve().parent
+DEFAULT_GROUPS_TXT = BASE_DIR / "groups.txt"
+DEFAULT_GROUPS_CSV = BASE_DIR / "facebook_groups.csv"
+DEFAULT_LEADS_CSV = BASE_DIR / "dumptruck_shortlist.csv"
+DEFAULT_PROFILE_DIR = (
+    Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
+    / "hermes"
+    / "cache"
+    / "chrome-dumptruck-fb-profile"
+)
+DEFAULT_PORT = 9227
+FACEBOOK_HOME_URL = "https://www.facebook.com/"
+FACEBOOK_MESSAGES_URL = "https://www.facebook.com/messages/t/"
+FACEBOOK_JOINS_URL = "https://www.facebook.com/groups/joins/"
+
+GROUP_FIELDS = [
+    "Group_ID",
+    "Group_Name",
+    "Group_URL",
+    "Source",
+    "Member_Count",
+    "Privacy",
+    "Status",
+    "Last_Scanned",
+    "Matching_Posts_Found",
+    "Notes",
+]
+
+LEAD_FIELDS = [
+    "Rank",
+    "Operator_Name",
+    "Group_Name",
+    "Group_URL",
+    "Post_URL",
+    "Author_Profile_URL",
+    "Messenger_Thread_ID",
+    "Truck_Capacity_CBM",
+    "Truck_Type",
+    "Unit_Count",
+    "Location",
+    "Rate_PHP_Per_Month",
+    "Rate_PHP_Per_Day",
+    "Rate_PHP_Per_Trip",
+    "Rate_PHP_Per_CBM",
+    "Driver_Included",
+    "Fuel_Included",
+    "Availability",
+    "Phone_Number",
+    "Outreach_Status",
+    "Comment_Status",
+    "DM_Status",
+    "Date_Found",
+    "Date_Contacted",
+    "Post_Snippet",
+    "Notes",
+]
+
+DEFAULT_SEARCH_QUERIES = [
+    "18 cbm dump truck for rent",
+    "18bm dump truck for rent",
+    "10 wheeler 18cbm dump truck rental",
+    "12 wheeler 18cbm dump truck for rent",
+    "howo 18 cbm dump truck for rent",
+    "shacman 18 cbm dump truck rental",
+]
+
+
+def resolve_profile_dir(explicit: str | Path | None = None) -> Path:
+    raw = str(explicit or "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    env_dir = (os.environ.get("DUMPTRUCK_CHROME_PROFILE") or "").strip()
+    if not env_dir:
+        env_file = BASE_DIR / ".env"
+        if env_file.exists():
+            env_dir = (dumptruck_llm._parse_dotenv(env_file).get("DUMPTRUCK_CHROME_PROFILE") or "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser()
+    return DEFAULT_PROFILE_DIR
+
+
+def find_chrome_exe() -> str:
+    candidates = [
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Google\Chrome\Application\chrome.exe"),
+    ]
+    for p in candidates:
+        if p and os.path.exists(p):
+            return p
+    return "chrome"
+
+
+def _spawn_detached_chrome(cmd: list[str]) -> None:
+    kwargs: dict[str, Any] = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        )
+        kwargs["close_fds"] = True
+    subprocess.Popen(cmd, **kwargs)
+
+
+def _build_chrome_launch_cmd(
+    chrome: str,
+    profile_dir: Path,
+    port: int,
+    start_url: str,
+    proxy_bridge_url: str | None = None,
+) -> list[str]:
+    cmd = [
+        chrome,
+        f"--user-data-dir={profile_dir}",
+        f"--remote-debugging-port={port}",
+        "--no-first-run",
+        "--no-default-browser-check",
+    ]
+    cmd.extend(dumptruck_proxy.build_chrome_proxy_flags(proxy_bridge_url))
+    cmd.append(start_url)
+    return cmd
+
+
+def cdp_get_json(port: int, path: str, timeout: float = 3.0) -> Any:
+    url = f"http://127.0.0.1:{port}{path}"
+    with urllib.request.urlopen(url, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def get_active_tab(port: int) -> dict[str, Any]:
+    tabs = cdp_get_json(port, "/json/list")
+    pages = [t for t in tabs if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+    if not pages:
+        raise RuntimeError(f"No Chrome page tab found on port {port}. Run `launch` first.")
+    for t in pages:
+        if "facebook.com" in (t.get("url") or "").lower():
+            return t
+    return pages[0]
+
+
+def ensure_chrome_online(port: int, profile_dir: Path | None = None, wait_s: float = 6.0) -> dict[str, Any]:
+    bridge_url, masked_upstream = dumptruck_proxy.ensure_proxy_bridge_running(base_dir=BASE_DIR)
+    try:
+        return get_active_tab(port)
+    except Exception:
+        pass
+    pdir = Path(profile_dir) if profile_dir else resolve_profile_dir()
+    pdir.mkdir(parents=True, exist_ok=True)
+    chrome = find_chrome_exe()
+    cmd = _build_chrome_launch_cmd(chrome, pdir, port, FACEBOOK_HOME_URL, proxy_bridge_url=bridge_url)
+    _spawn_detached_chrome(cmd)
+    if bridge_url:
+        print(f"[Auto-Launch] Proxy bridge active: {bridge_url} -> {masked_upstream}")
+    print(f"[Auto-Launch] Chrome was offline; launched dedicated Facebook Chrome on port {port}...")
+    deadline = time.time() + wait_s
+    while time.time() < deadline:
+        try:
+            return get_active_tab(port)
+        except Exception:
+            time.sleep(0.5)
+    raise RuntimeError(f"Chrome CDP still offline on port {port} after auto-launch.")
+
+
+class CDPSession:
+    def __init__(self, ws_url: str):
+        self.ws_url = ws_url
+        self.ws = None
+        self._mid = 0
+
+    async def __aenter__(self):
+        self.ws = await websockets.connect(self.ws_url, max_size=50 * 1024 * 1024)
+        await self.send("Page.enable")
+        await self.send("DOM.enable")
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        if self.ws:
+            await self.ws.close()
+
+    async def send(self, method: str, params: dict | None = None) -> dict[str, Any]:
+        assert self.ws is not None, "CDPSession not connected"
+        self._mid += 1
+        cid = self._mid
+        await self.ws.send(json.dumps({"id": cid, "method": method, "params": params or {}}))
+        while True:
+            raw = await asyncio.wait_for(self.ws.recv(), timeout=30.0)
+            data = json.loads(raw)
+            if data.get("id") == cid:
+                if "error" in data:
+                    raise RuntimeError(f"CDP error {method}: {data['error']}")
+                return data.get("result") or {}
+
+    async def eval(self, expression: str) -> Any:
+        res = await self.send(
+            "Runtime.evaluate",
+            {"expression": expression, "returnByValue": True, "awaitPromise": True},
+        )
+        if res.get("exceptionDetails"):
+            raise RuntimeError(f"JS exception: {res['exceptionDetails']}")
+        return (res.get("result") or {}).get("value")
+
+    async def navigate(self, url: str, wait_s: float = 3.5) -> str:
+        if not dumptruck_safety.is_allowed_facebook_url(url):
+            raise ValueError(f"Blocked non-Facebook URL navigation: {url}")
+        await self.send("Page.navigate", {"url": url})
+        await asyncio.sleep(wait_s)
+        return str(await self.eval("window.location.href") or "")
+
+    async def page_url_and_text(self) -> tuple[str, str]:
+        data = await self.eval(
+            "(function(){ return { url: window.location.href || '', text: (document.body && document.body.innerText ? document.body.innerText.slice(0, 6000) : '') }; })()"
+        )
+        if not isinstance(data, dict):
+            return "", ""
+        return str(data.get("url") or ""), str(data.get("text") or "")
+
+    async def scroll_feed(self, steps: int = 3, pause_s: float = 2.0) -> None:
+        for _ in range(max(1, steps)):
+            await self.eval("window.scrollBy(0, Math.floor(window.innerHeight * 0.85)); true;")
+            await asyncio.sleep(pause_s + random.uniform(0.3, 1.1))
+
+    async def click_point(self, x: float, y: float) -> None:
+        for evt in ("mouseMoved", "mousePressed", "mouseReleased"):
+            params: dict[str, Any] = {"type": evt, "x": float(x), "y": float(y)}
+            if evt != "mouseMoved":
+                params["button"] = "left"
+                params["clickCount"] = 1
+            await self.send("Input.dispatchMouseEvent", params)
+            await asyncio.sleep(0.08)
+
+    async def clear_focused_input(self) -> None:
+        # Select all + Backspace so leftover Facebook/Messenger drafts never glue onto new messages
+        await self.send(
+            "Input.dispatchKeyEvent",
+            {"type": "rawKeyDown", "modifiers": 2, "windowsVirtualKeyCode": 65, "key": "a", "code": "KeyA"},
+        )
+        await self.send(
+            "Input.dispatchKeyEvent",
+            {"type": "keyUp", "modifiers": 2, "windowsVirtualKeyCode": 65, "key": "a", "code": "KeyA"},
+        )
+        await asyncio.sleep(0.05)
+        await self.send(
+            "Input.dispatchKeyEvent",
+            {"type": "rawKeyDown", "windowsVirtualKeyCode": 8, "key": "Backspace", "code": "Backspace"},
+        )
+        await self.send(
+            "Input.dispatchKeyEvent",
+            {"type": "keyUp", "windowsVirtualKeyCode": 8, "key": "Backspace", "code": "Backspace"},
+        )
+        await asyncio.sleep(0.1)
+
+    async def insert_text_and_enter(self, text: str, *, submit: bool = True) -> None:
+        # Replace hard newlines with spaces for single-bubble Messenger/comment dispatch
+        clean = " ".join(line.strip() for line in (text or "").splitlines() if line.strip())
+        await self.send("Input.insertText", {"text": clean})
+        await asyncio.sleep(0.35)
+        if submit:
+            # Proven Facebook rule: rawKeyDown with "\r" and keyUp without text avoids newline artifacts
+            await self.send(
+                "Input.dispatchKeyEvent",
+                {
+                    "type": "rawKeyDown",
+                    "windowsVirtualKeyCode": 13,
+                    "nativeVirtualKeyCode": 13,
+                    "key": "Enter",
+                    "code": "Enter",
+                    "text": "\r",
+                    "unmodifiedText": "\r",
+                },
+            )
+            await self.send(
+                "Input.dispatchKeyEvent",
+                {
+                    "type": "keyUp",
+                    "windowsVirtualKeyCode": 13,
+                    "nativeVirtualKeyCode": 13,
+                    "key": "Enter",
+                    "code": "Enter",
+                },
+            )
+
+
+def _handle_fb_gate(
+    state: dict[str, Any],
+    url: str,
+    *,
+    page_text: str = "",
+    context: str = "",
+    state_path: Path = dumptruck_state.DEFAULT_STATE_FILE,
+) -> str:
+    if dumptruck_safety.is_facebook_checkpoint_url(url, page_text=page_text):
+        dumptruck_state.set_cooldown(state, minutes=1440, reason="facebook_checkpoint")
+        dumptruck_state.save_state(state, state_path)
+        print(f"  ! STOP: Facebook checkpoint/restriction detected on {context} ({url}).")
+        print("    Paused automation for 24h. Resolve manually in Chrome :9227 before resuming (--force).")
+        return "checkpoint"
+    if dumptruck_safety.is_facebook_login_url(url, page_text=page_text):
+        dumptruck_state.set_cooldown(state, minutes=60, reason="facebook_login_required")
+        dumptruck_state.save_state(state, state_path)
+        print(f"  ! STOP: Facebook login required on {context}. Sign in on Chrome :9227 and re-run.")
+        return "login_required"
+    return ""
+
+
+# ---------- CSV & Seed Helpers ----------
+
+
+def load_seed_groups_and_queries(groups_txt: Path = DEFAULT_GROUPS_TXT) -> tuple[list[str], list[str]]:
+    urls: list[str] = []
+    queries: list[str] = []
+    p = Path(groups_txt)
+    if not p.exists():
+        return urls, list(DEFAULT_SEARCH_QUERIES)
+    for raw in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.upper().startswith("QUERY:"):
+            q = line.split(":", 1)[1].strip()
+            if q and q not in queries:
+                queries.append(q)
+            continue
+        gid, canon = dumptruck_safety.normalize_fb_group_url(line)
+        if gid and canon not in urls:
+            urls.append(canon)
+    return urls, queries or list(DEFAULT_SEARCH_QUERIES)
+
+
+def load_groups_csv(path: Path = DEFAULT_GROUPS_CSV) -> list[dict[str, str]]:
+    p = Path(path)
+    if not p.exists():
+        return []
+    rows: list[dict[str, str]] = []
+    with p.open("r", encoding="utf-8-sig", newline="") as fh:
+        reader = csv.DictReader(fh)
+        for row in reader:
+            clean = {k: str(row.get(k) or "").strip() for k in GROUP_FIELDS}
+            if clean["Group_ID"] or clean["Group_URL"]:
+                rows.append(clean)
+    return rows
+
+
+def save_groups_csv(path: Path, rows: list[dict[str, str]]) -> None:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=GROUP_FIELDS)
+        writer.writeheader()
+        for r in rows:
+            writer.writerow({k: str(r.get(k) or "").strip() for k in GROUP_FIELDS})
+    os.replace(tmp, p)
+
+
+def merge_groups(existing: list[dict[str, str]], discovered: list[dict[str, str]]) -> tuple[list[dict[str, str]], int]:
+    merged: list[dict[str, str]] = [{k: str(r.get(k) or "").strip() for k in GROUP_FIELDS} for r in existing]
+    by_id: dict[str, dict[str, str]] = {}
+    for row in merged:
+        gid = row.get("Group_ID") or dumptruck_safety.normalize_fb_group_url(row.get("Group_URL", ""))[0]
+        if gid:
+            row["Group_ID"] = gid
+            by_id[gid.lower()] = row
+
+    added = 0
+    for item in discovered:
+        gid, canon = dumptruck_safety.normalize_fb_group_url(item.get("Group_URL", ""))
+        if not gid:
+            continue
+        key = gid.lower()
+        if key in by_id:
+            cur = by_id[key]
+            if not cur["Group_Name"] and item.get("Group_Name"):
+                cur["Group_Name"] = str(item["Group_Name"]).strip()
+            if not cur["Member_Count"] and item.get("Member_Count"):
+                cur["Member_Count"] = str(item["Member_Count"]).strip()
+            if not cur["Privacy"] and item.get("Privacy"):
+                cur["Privacy"] = str(item["Privacy"]).strip()
+            continue
+        new_row = {k: "" for k in GROUP_FIELDS}
+        new_row.update(
+            {
+                "Group_ID": gid,
+                "Group_Name": str(item.get("Group_Name") or gid).strip(),
+                "Group_URL": canon,
+                "Source": str(item.get("Source") or "search").strip(),
+                "Member_Count": str(item.get("Member_Count") or "").strip(),
+                "Privacy": str(item.get("Privacy") or "Unknown").strip(),
+                "Status": str(item.get("Status") or "Active").strip(),
+                "Matching_Posts_Found": str(item.get("Matching_Posts_Found") or "0").strip(),
+                "Notes": str(item.get("Notes") or "").strip(),
+            }
+        )
+        merged.append(new_row)
+        by_id[key] = new_row
+        added += 1
+    return merged, added
+
+
+def load_leads_csv(path: Path = DEFAULT_LEADS_CSV) -> list[dict[str, str]]:
+    p = Path(path)
+    if not p.exists():
+        return []
+    rows: list[dict[str, str]] = []
+    with p.open("r", encoding="utf-8-sig", newline="") as fh:
+        reader = csv.DictReader(fh)
+        for row in reader:
+            clean = {k: str(row.get(k) or "").strip() for k in LEAD_FIELDS}
+            if clean["Operator_Name"] or clean["Post_URL"]:
+                rows.append(clean)
+    return rows
+
+
+def save_leads_csv(path: Path, rows: list[dict[str, str]]) -> None:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=LEAD_FIELDS)
+        writer.writeheader()
+        for idx, r in enumerate(rows, start=1):
+            out = {k: str(r.get(k) or "").strip() for k in LEAD_FIELDS}
+            if not out["Rank"]:
+                out["Rank"] = str(idx)
+            writer.writerow(out)
+    os.replace(tmp, p)
+
+
+def merge_lead(rows: list[dict[str, str]], candidate: dict[str, Any]) -> bool:
+    norm_post = dumptruck_safety.normalize_fb_post_url(str(candidate.get("Post_URL") or ""))
+    op_name = str(candidate.get("Operator_Name") or "").strip()
+    author_url = dumptruck_safety.normalize_fb_post_url(str(candidate.get("Author_Profile_URL") or ""))
+    if not op_name and not norm_post:
+        return False
+
+    for existing in rows:
+        ex_post = dumptruck_safety.normalize_fb_post_url(existing.get("Post_URL", ""))
+        if norm_post and ex_post and norm_post.lower() == ex_post.lower():
+            return False
+        ex_author = dumptruck_safety.normalize_fb_post_url(existing.get("Author_Profile_URL", ""))
+        if author_url and ex_author and author_url.lower() == ex_author.lower():
+            return False
+
+    today = datetime.date.today().isoformat()
+    new_row = {k: "" for k in LEAD_FIELDS}
+    for k in LEAD_FIELDS:
+        if k in candidate and candidate[k] is not None:
+            new_row[k] = str(candidate[k]).strip()
+    new_row["Rank"] = str(len(rows) + 1)
+    new_row["Operator_Name"] = op_name or "Facebook Operator"
+    if norm_post:
+        new_row["Post_URL"] = norm_post
+    if author_url:
+        new_row["Author_Profile_URL"] = author_url
+    new_row["Outreach_Status"] = new_row["Outreach_Status"] or "Pending"
+    new_row["Comment_Status"] = new_row["Comment_Status"] or "Pending"
+    new_row["DM_Status"] = new_row["DM_Status"] or "Pending"
+    new_row["Date_Found"] = new_row["Date_Found"] or today
+    new_row["Truck_Capacity_CBM"] = new_row["Truck_Capacity_CBM"] or "18"
+    rows.append(new_row)
+    return True
+
+
+def match_thread_to_lead(
+    thread_id: str,
+    display_name: str,
+    rows: list[dict[str, str]],
+    state: dict[str, Any],
+) -> dict[str, str] | None:
+    """Strict allowlist matcher: ONLY returns a lead row tracked in `dumptruck_shortlist.csv`."""
+    tid = str(thread_id or "").strip()
+    if tid:
+        for r in rows:
+            if (r.get("Messenger_Thread_ID") or "").strip() == tid:
+                return r
+        mapped_name = (state.get("thread_to_lead") or {}).get(tid, "")
+        if mapped_name:
+            for r in rows:
+                if (r.get("Operator_Name") or "").strip().lower() == mapped_name.lower():
+                    return r
+
+    disp = (display_name or "").strip()
+    if disp and len(disp) >= 3:
+        for r in rows:
+            op = (r.get("Operator_Name") or "").strip()
+            if not op:
+                continue
+            if op.lower() == disp.lower() or dumptruck_safety.is_duplicate_operator(op, disp):
+                # Require that this lead was contacted or explicitly matched to prevent touching unrelated people
+                if (r.get("Outreach_Status") or "") in ("Contacted", "Replied", "Quoted", "Pending"):
+                    return r
+    return None
+
+
+def apply_extracted_quote(row: dict[str, str], quote: dict[str, str]) -> bool:
+    """Non-destructively merge extracted PHP rates and rental terms into a lead CSV row."""
+    changed = False
+    fields = (
+        "Truck_Capacity_CBM",
+        "Truck_Type",
+        "Unit_Count",
+        "Location",
+        "Rate_PHP_Per_Month",
+        "Rate_PHP_Per_Day",
+        "Rate_PHP_Per_Trip",
+        "Rate_PHP_Per_CBM",
+        "Driver_Included",
+        "Fuel_Included",
+        "Availability",
+        "Phone_Number",
+    )
+    for k in fields:
+        val = str(quote.get(k) or "").strip()
+        if val and not (row.get(k) or "").strip():
+            row[k] = val
+            changed = True
+
+    has_rate = any(
+        (row.get(k) or "").strip()
+        for k in ("Rate_PHP_Per_Month", "Rate_PHP_Per_Day", "Rate_PHP_Per_Trip", "Rate_PHP_Per_CBM")
+    )
+    if has_rate and (row.get("Outreach_Status") or "") not in ("Quoted", "Booked"):
+        row["Outreach_Status"] = "Quoted"
+        changed = True
+    return changed
+
+
+def missing_quote_fields(row: dict[str, str]) -> list[str]:
+    missing: list[str] = []
+    has_rate = any(
+        (row.get(k) or "").strip()
+        for k in ("Rate_PHP_Per_Month", "Rate_PHP_Per_Day", "Rate_PHP_Per_Trip", "Rate_PHP_Per_CBM")
+    )
+    if not has_rate:
+        missing.append("Rate")
+    if not (row.get("Truck_Capacity_CBM") or "").strip():
+        missing.append("Truck_Capacity_CBM")
+    if not (row.get("Driver_Included") or "").strip():
+        missing.append("Driver_Included")
+    if not (row.get("Fuel_Included") or "").strip():
+        missing.append("Fuel_Included")
+    if not (row.get("Unit_Count") or "").strip():
+        missing.append("Unit_Count")
+    if not (row.get("Location") or "").strip():
+        missing.append("Location")
+    return missing
+
+
+# ---------- Facebook DOM Helpers (Zero Regex Literals Inside JS) ----------
+
+
+async def _dismiss_fb_scam_modal(cdp: CDPSession) -> bool:
+    """Dismiss Facebook's 'Review account info carefully' or cookie/notification modals if present."""
+    js = """(function(){
+      var btns = Array.prototype.slice.call(document.querySelectorAll('div[role="button"], button'));
+      for (var i = 0; i < btns.length; i++) {
+        var t = (btns[i].innerText || '').trim().toLowerCase();
+        if (t === 'dismiss' || t === 'not now' || t === 'close') {
+          var dialog = btns[i].closest('div[role="dialog"]');
+          if (dialog) {
+            var dt = (dialog.innerText || '').toLowerCase();
+            if (dt.indexOf('review account info') !== -1 || dt.indexOf('scam') !== -1 || dt.indexOf('notifications') !== -1) {
+              btns[i].click();
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    })()"""
+    try:
+        return bool(await cdp.eval(js))
+    except Exception:
+        return False
+
+
+async def _extract_groups_from_page(cdp: CDPSession, source: str) -> list[dict[str, str]]:
+    js = """(function(){
+      var out = [];
+      var seen = {};
+      var links = Array.prototype.slice.call(document.querySelectorAll('a[href*="/groups/"]'));
+      for (var i = 0; i < links.length; i++) {
+        var href = links[i].href || '';
+        if (href.indexOf('/groups/') === -1) continue;
+        if (href.indexOf('/posts/') !== -1 || href.indexOf('/permalink/') !== -1 || href.indexOf('/user/') !== -1) continue;
+        var after = href.split('/groups/')[1] || '';
+        var slug = after.split('/')[0].split('?')[0];
+        if (!slug || slug === 'feed' || slug === 'discover' || slug === 'joins' || slug === 'search' || slug === 'create') continue;
+        var key = slug.toLowerCase();
+        if (seen[key]) continue;
+        var name = (links[i].innerText || '').trim().split('\\n')[0].trim();
+        if (!name || name.length < 3 || name.toLowerCase() === 'visit' || name.toLowerCase() === 'join') continue;
+        var card = links[i].closest('div[role="article"], div[role="listitem"], div');
+        var cardText = card ? (card.innerText || '') : '';
+        var privacy = cardText.toLowerCase().indexOf('private') !== -1 ? 'Private' : (cardText.toLowerCase().indexOf('public') !== -1 ? 'Public' : 'Unknown');
+        var members = '';
+        var lines = cardText.split('\\n');
+        for (var j = 0; j < lines.length; j++) {
+          var l = lines[j].toLowerCase();
+          if (l.indexOf('member') !== -1) { members = lines[j].trim().slice(0, 40); break; }
+        }
+        seen[key] = true;
+        out.push({ Group_Name: name.slice(0, 120), Group_URL: 'https://www.facebook.com/groups/' + slug + '/', Member_Count: members, Privacy: privacy });
+      }
+      return out;
+    })()"""
+    raw = await cdp.eval(js)
+    items: list[dict[str, str]] = []
+    if isinstance(raw, list):
+        for g in raw:
+            if isinstance(g, dict) and g.get("Group_URL"):
+                g["Source"] = source
+                items.append({k: str(v or "") for k, v in g.items()})
+    return items
+
+
+async def _extract_posts_from_page(cdp: CDPSession, default_group_name: str = "", default_group_url: str = "") -> list[dict[str, str]]:
+    # Click "See more" buttons inside visible articles so full post copy is readable
+    expand_js = """(function(){
+      var btns = Array.prototype.slice.call(document.querySelectorAll('div[role="article"] div[role="button"]'));
+      var clicked = 0;
+      for (var i = 0; i < btns.length && clicked < 10; i++) {
+        var t = (btns[i].innerText || '').trim().toLowerCase();
+        if (t === 'see more') { btns[i].click(); clicked++; }
+      }
+      return clicked;
+    })()"""
+    try:
+        await cdp.eval(expand_js)
+        await asyncio.sleep(0.7)
+    except Exception:
+        pass
+
+    extract_js = """(function(){
+      var arts = Array.prototype.slice.call(document.querySelectorAll('div[role="article"]'));
+      var out = [];
+      var seen = {};
+      for (var i = 0; i < arts.length; i++) {
+        var art = arts[i];
+        var txt = (art.innerText || '').trim();
+        if (txt.length < 25) continue;
+        var postUrl = '';
+        var groupUrl = '';
+        var groupName = '';
+        var authorUrl = '';
+        var authorName = '';
+        var links = Array.prototype.slice.call(art.querySelectorAll('a[href]'));
+        for (var j = 0; j < links.length; j++) {
+          var h = links[j].href || '';
+          var lt = (links[j].innerText || '').trim();
+          if (!postUrl && (h.indexOf('/posts/') !== -1 || h.indexOf('/permalink/') !== -1 || h.indexOf('story_fbid=') !== -1)) {
+            postUrl = h;
+          }
+          if (!groupUrl && h.indexOf('/groups/') !== -1 && h.indexOf('/posts/') === -1 && h.indexOf('/permalink/') === -1 && h.indexOf('/user/') === -1) {
+            groupUrl = h;
+            if (lt && lt.length > 2) groupName = lt.split('\\n')[0].trim();
+          }
+          if (!authorName && lt && lt.length >= 2 && lt.length <= 80) {
+            var isProfile = (h.indexOf('/user/') !== -1 || h.indexOf('profile.php') !== -1 || (h.indexOf('facebook.com/') !== -1 && h.indexOf('/groups/') === -1 && h.indexOf('/photo') === -1 && h.indexOf('/hashtag/') === -1));
+            if (isProfile) {
+              authorName = lt.split('\\n')[0].trim();
+              authorUrl = h;
+            }
+          }
+        }
+        var key = postUrl || txt.slice(0, 80);
+        if (seen[key]) continue;
+        seen[key] = true;
+        out.push({
+          post_url: postUrl,
+          group_url: groupUrl,
+          group_name: groupName,
+          author_name: authorName,
+          author_profile_url: authorUrl,
+          post_text: txt.slice(0, 1800)
+        });
+      }
+      return out;
+    })()"""
+    raw = await cdp.eval(extract_js)
+    posts: list[dict[str, str]] = []
+    if isinstance(raw, list):
+        for p in raw:
+            if not isinstance(p, dict):
+                continue
+            posts.append(
+                {
+                    "post_url": dumptruck_safety.normalize_fb_post_url(str(p.get("post_url") or "")),
+                    "group_url": dumptruck_safety.normalize_fb_group_url(str(p.get("group_url") or default_group_url))[1]
+                    or default_group_url,
+                    "group_name": str(p.get("group_name") or default_group_name).strip(),
+                    "author_name": str(p.get("author_name") or "").strip(),
+                    "author_profile_url": dumptruck_safety.normalize_fb_post_url(str(p.get("author_profile_url") or "")),
+                    "post_text": str(p.get("post_text") or "").strip(),
+                }
+            )
+    return posts
+
+
+# ---------- CLI Command Runners ----------
+
+
+def run_launch(args: argparse.Namespace) -> int:
+    port = int(args.port)
+    pdir = resolve_profile_dir(getattr(args, "profile_dir", ""))
+    pdir.mkdir(parents=True, exist_ok=True)
+    bridge_url, masked = dumptruck_proxy.ensure_proxy_bridge_running(base_dir=BASE_DIR)
+    try:
+        tab = get_active_tab(port)
+        print(f"[OK] Dedicated Facebook Chrome already ONLINE on port {port} ({tab.get('url', '')})")
+        return 0
+    except Exception:
+        pass
+    chrome = find_chrome_exe()
+    cmd = _build_chrome_launch_cmd(chrome, pdir, port, FACEBOOK_HOME_URL, proxy_bridge_url=bridge_url)
+    _spawn_detached_chrome(cmd)
+    if bridge_url:
+        print(f"[Proxy] Loopback bridge active: {bridge_url} -> {masked}")
+    print(f"[OK] Launched dedicated Facebook Chrome on port {port} (profile: {pdir})")
+    print("     Sign in to your Facebook account once in that window, then run `check-login`.")
+    return 0
+
+
+def run_status(args: argparse.Namespace) -> int:
+    port = int(args.port)
+    groups = load_groups_csv(Path(getattr(args, "groups_csv", DEFAULT_GROUPS_CSV)))
+    leads = load_leads_csv(Path(getattr(args, "csv", DEFAULT_LEADS_CSV)))
+    state = dumptruck_state.load_state(Path(getattr(args, "state_path", dumptruck_state.DEFAULT_STATE_FILE)))
+
+    try:
+        tabs = cdp_get_json(port, "/json/list")
+        pages = [t for t in tabs if t.get("type") == "page"]
+        print(f"Chrome CDP (:{port}): ONLINE ({len(pages)} tab(s))")
+        for t in pages[:4]:
+            print(f"  - {t.get('title', '(untitled)')[:60]} | {t.get('url', '')[:80]}")
+    except Exception:
+        print(f"Chrome CDP (:{port}): OFFLINE (run `launch` first)")
+
+    paused, why = dumptruck_safety.is_automation_paused(BASE_DIR, state)
+    print(f"Automation Gate: {'PAUSED (' + why + ')' if paused else 'ACTIVE'}")
+
+    active_groups = sum(1 for g in groups if (g.get("Status") or "Active").lower() == "active")
+    print(f"Facebook Groups ({DEFAULT_GROUPS_CSV.name}): {len(groups)} total ({active_groups} active)")
+
+    counts: dict[str, int] = {}
+    for r in leads:
+        st = (r.get("Outreach_Status") or "Unknown").strip()
+        counts[st] = counts.get(st, 0) + 1
+    summary = ", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "empty"
+    print(f"18 CBM Rental Leads ({DEFAULT_LEADS_CSV.name}): {len(leads)} total ({summary})")
+    print(f"Needs Human Queue: {len(state.get('needs_human') or [])}")
+    return 0
+
+
+async def run_check_login(args: argparse.Namespace) -> int:
+    port = int(args.port)
+    state_path = Path(getattr(args, "state_path", dumptruck_state.DEFAULT_STATE_FILE))
+    state = dumptruck_state.load_state(state_path)
+    try:
+        tab = get_active_tab(port)
+    except Exception as exc:
+        print(f"[OFFLINE] Chrome :{port} not reachable ({exc}). Run `launch` first.")
+        return 1
+
+    async with CDPSession(tab["webSocketDebuggerUrl"]) as cdp:
+        url, txt = await cdp.page_url_and_text()
+        if "facebook.com" not in url.lower():
+            url = await cdp.navigate(FACEBOOK_HOME_URL, wait_s=3.5)
+            url, txt = await cdp.page_url_and_text()
+        gate = _handle_fb_gate(state, url, page_text=txt, context="check-login", state_path=state_path)
+        if gate:
+            return 2 if gate == "checkpoint" else 1
+
+    # Logged in cleanly: auto-clear login-only cooldown (never clears checkpoint lock)
+    if str(state.get("pause_reason") or "").startswith("facebook_login"):
+        ok, msg = dumptruck_state.clear_cooldown_safe(state, force=False)
+        if ok:
+            dumptruck_state.save_state(state, state_path)
+            print(f"[OK] Facebook signed in on Chrome :{port} ({msg})")
+            return 0
+    print(f"[OK] Facebook signed in on Chrome :{port} ({url[:70]})")
+    return 0
+
+
+async def run_discover_groups(args: argparse.Namespace) -> tuple[int, str]:
+    port = int(args.port)
+    groups_csv = Path(getattr(args, "groups_csv", DEFAULT_GROUPS_CSV))
+    groups_txt = Path(getattr(args, "groups_txt", DEFAULT_GROUPS_TXT))
+    state_path = Path(getattr(args, "state_path", dumptruck_state.DEFAULT_STATE_FILE))
+    lock_path = Path(getattr(args, "lock_path", dumptruck_lock.DEFAULT_LOCK_FILE))
+    max_queries = int(getattr(args, "max_queries", 4))
+    scrolls = int(getattr(args, "scrolls", 3))
+    include_joined = not bool(getattr(args, "no_joined", False))
+
+    seed_urls, seed_queries = load_seed_groups_and_queries(groups_txt)
+    existing = load_groups_csv(groups_csv)
+    seed_items = [{"Group_URL": u, "Group_Name": "", "Source": "seed"} for u in seed_urls]
+    existing, seed_added = merge_groups(existing, seed_items)
+    if seed_added:
+        save_groups_csv(groups_csv, existing)
+
+    if getattr(args, "seed_only", False):
+        print(f"[Discover] Seed-only sync complete: +{seed_added} from {groups_txt.name} (total {len(existing)})")
+        return seed_added, ""
+
+    state = dumptruck_state.load_state(state_path)
+    with dumptruck_lock.cdp_lock("discover-groups", lock_file=lock_path) as acquired:
+        if not acquired:
+            print("[Discover] Skipped: Chrome :9227 lock held by another job.")
+            return 0, "locked"
+
+        tab = ensure_chrome_online(port, profile_dir=resolve_profile_dir(getattr(args, "profile_dir", "")))
+        discovered: list[dict[str, str]] = []
+        stop_reason = ""
+
+        async with CDPSession(tab["webSocketDebuggerUrl"]) as cdp:
+            if include_joined:
+                url = await cdp.navigate(FACEBOOK_JOINS_URL, wait_s=4.0)
+                url, txt = await cdp.page_url_and_text()
+                gate = _handle_fb_gate(state, url, page_text=txt, context="groups/joins", state_path=state_path)
+                if gate:
+                    return seed_added, gate
+                await cdp.scroll_feed(steps=scrolls, pause_s=2.0)
+                joined = await _extract_groups_from_page(cdp, source="joined")
+                discovered.extend(joined)
+                print(f"  [Joined Groups] Found {len(joined)} joined groups.")
+
+            custom_q = (getattr(args, "query", "") or "").strip()
+            queries_to_run = [custom_q] if custom_q else seed_queries[:max_queries]
+            for q in queries_to_run:
+                enc = urllib.parse.quote(q)
+                search_url = f"https://www.facebook.com/search/groups/?q={enc}"
+                url = await cdp.navigate(search_url, wait_s=4.0)
+                url, txt = await cdp.page_url_and_text()
+                gate = _handle_fb_gate(state, url, page_text=txt, context=f"search/groups:{q}", state_path=state_path)
+                if gate:
+                    stop_reason = gate
+                    break
+                await cdp.scroll_feed(steps=scrolls, pause_s=2.2)
+                found = await _extract_groups_from_page(cdp, source=f"search:{q[:32]}")
+                discovered.extend(found)
+                print(f"  [Group Search '{q}'] Found {len(found)} candidate groups.")
+                await asyncio.sleep(random.uniform(2.0, 4.0))
+
+        merged, newly_added = merge_groups(existing, discovered)
+        save_groups_csv(groups_csv, merged)
+        total_added = seed_added + newly_added
+        print(f"[Discover] Complete: +{total_added} new Facebook groups (total {len(merged)} in {groups_csv.name})")
+        return total_added, stop_reason
+
+
+async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], str]:
+    port = int(args.port)
+    groups_csv = Path(getattr(args, "groups_csv", DEFAULT_GROUPS_CSV))
+    leads_csv = Path(getattr(args, "csv", DEFAULT_LEADS_CSV))
+    state_path = Path(getattr(args, "state_path", dumptruck_state.DEFAULT_STATE_FILE))
+    lock_path = Path(getattr(args, "lock_path", dumptruck_lock.DEFAULT_LOCK_FILE))
+    query = (getattr(args, "query", "") or "18 cbm dump truck for rent").strip()
+    max_groups = int(getattr(args, "max_groups", 5))
+    scrolls = int(getattr(args, "scrolls", 3))
+    use_llm = not bool(getattr(args, "no_llm", False))
+    backend = str(getattr(args, "backend", "qwen"))
+    include_global = not bool(getattr(args, "groups_only", False))
+
+    state = dumptruck_state.load_state(state_path)
+    paused, why = dumptruck_safety.is_automation_paused(BASE_DIR, state)
+    if paused and not getattr(args, "ignore_pause", False) and "PAUSE_AUTOMATION" not in why:
+        print(f"[Search] Skipped (cooldown active: {why})")
+        return [], why
+
+    with dumptruck_lock.cdp_lock("search", lock_file=lock_path) as acquired:
+        if not acquired:
+            print("[Search] Skipped: Chrome :9227 lock held by another job.")
+            return [], "locked"
+
+        tab = ensure_chrome_online(port, profile_dir=resolve_profile_dir(getattr(args, "profile_dir", "")))
+        groups = load_groups_csv(groups_csv)
+        leads = load_leads_csv(leads_csv)
+        added_leads: list[dict[str, str]] = []
+        stop_reason = ""
+        today = datetime.date.today().isoformat()
+
+        async def _ingest_posts(raw_posts: list[dict[str, str]], group_row: dict[str, str] | None = None) -> int:
+            hits = 0
+            for post in raw_posts:
+                qres = dumptruck_llm.qualify_post(post, backend=backend, use_llm=use_llm)
+                if not qres.get("qualified"):
+                    continue
+                rx = dumptruck_llm.extract_quote_regex(post.get("post_text", ""))
+                cand = {
+                    "Operator_Name": post.get("author_name") or "Facebook Operator",
+                    "Group_Name": post.get("group_name") or (group_row.get("Group_Name") if group_row else ""),
+                    "Group_URL": post.get("group_url") or (group_row.get("Group_URL") if group_row else ""),
+                    "Post_URL": post.get("post_url") or "",
+                    "Author_Profile_URL": post.get("author_profile_url") or "",
+                    "Truck_Capacity_CBM": qres.get("capacity_cbm") or rx.get("Truck_Capacity_CBM") or "18",
+                    "Truck_Type": qres.get("truck_type") or rx.get("Truck_Type") or "",
+                    "Unit_Count": qres.get("unit_count") or rx.get("Unit_Count") or "",
+                    "Location": qres.get("location") or "",
+                    "Rate_PHP_Per_Month": rx.get("Rate_PHP_Per_Month") or "",
+                    "Rate_PHP_Per_Day": rx.get("Rate_PHP_Per_Day") or "",
+                    "Rate_PHP_Per_Trip": rx.get("Rate_PHP_Per_Trip") or "",
+                    "Rate_PHP_Per_CBM": rx.get("Rate_PHP_Per_CBM") or "",
+                    "Driver_Included": rx.get("Driver_Included") or "",
+                    "Fuel_Included": rx.get("Fuel_Included") or "",
+                    "Phone_Number": rx.get("Phone_Number") or "",
+                    "Post_Snippet": (post.get("post_text") or "").replace("\n", " ")[:320],
+                    "Notes": f"Qualified ({qres.get('confidence', 'med')}): {qres.get('reason', '')}",
+                }
+                if merge_lead(leads, cand):
+                    added_leads.append(leads[-1])
+                    hits += 1
+                    save_leads_csv(leads_csv, leads)
+            return hits
+
+        async with CDPSession(tab["webSocketDebuggerUrl"]) as cdp:
+            # 1. Global Facebook post search (catches posts across all public/joined groups!)
+            if include_global:
+                enc = urllib.parse.quote(query)
+                g_url = f"https://www.facebook.com/search/posts/?q={enc}"
+                url = await cdp.navigate(g_url, wait_s=4.0)
+                url, txt = await cdp.page_url_and_text()
+                gate = _handle_fb_gate(state, url, page_text=txt, context=f"global-search:{query}", state_path=state_path)
+                if gate:
+                    return added_leads, gate
+                await cdp.scroll_feed(steps=scrolls, pause_s=2.2)
+                raw_posts = await _extract_posts_from_page(cdp)
+                hits = await _ingest_posts(raw_posts)
+                print(f"  [Global FB Search '{query}'] Scanned {len(raw_posts)} posts -> +{hits} new 18 CBM leads.")
+
+            # 2. Scan individual active Facebook Groups (round-robin across all discovered groups)
+            active_groups = [g for g in groups if (g.get("Status") or "Active").lower() == "active"]
+            if active_groups and max_groups > 0:
+                start_idx = int(state.get("group_scan_index") or 0) % len(active_groups)
+                to_scan = [active_groups[(start_idx + i) % len(active_groups)] for i in range(min(max_groups, len(active_groups)))]
+                state["group_scan_index"] = (start_idx + len(to_scan)) % len(active_groups)
+                dumptruck_state.save_state(state, state_path)
+
+                for grp in to_scan:
+                    gid = grp["Group_ID"]
+                    enc_q = urllib.parse.quote(query)
+                    grp_search_url = f"https://www.facebook.com/groups/{gid}/search/?q={enc_q}"
+                    url = await cdp.navigate(grp_search_url, wait_s=4.0)
+                    url, txt = await cdp.page_url_and_text()
+                    gate = _handle_fb_gate(state, url, page_text=txt, context=f"group:{gid}", state_path=state_path)
+                    if gate:
+                        stop_reason = gate
+                        break
+                    await cdp.scroll_feed(steps=max(2, scrolls - 1), pause_s=2.0)
+                    raw_posts = await _extract_posts_from_page(cdp, grp.get("Group_Name", gid), grp.get("Group_URL", ""))
+                    hits = await _ingest_posts(raw_posts, group_row=grp)
+                    grp["Last_Scanned"] = today
+                    prev_hits = int(re.sub(r"[^0-9]", "", grp.get("Matching_Posts_Found") or "0") or 0)
+                    grp["Matching_Posts_Found"] = str(prev_hits + hits)
+                    save_groups_csv(groups_csv, groups)
+                    print(f"  [Group '{grp.get('Group_Name', gid)[:40]}'] Scanned {len(raw_posts)} posts -> +{hits} new 18 CBM leads.")
+                    await asyncio.sleep(random.uniform(2.5, 5.0))
+
+        print(f"[Search] Finished: +{len(added_leads)} new 18 CBM dump truck leads (total {len(leads)} in {leads_csv.name})")
+        return added_leads, stop_reason
+
+
+async def _post_comment_on_current_page(cdp: CDPSession, comment_text: str, *, send: bool) -> tuple[bool, str]:
+    """Focus the Facebook post comment box, clear leftover text, insert text, and optionally submit."""
+    focus_js = """(function(){
+      var boxes = Array.prototype.slice.call(document.querySelectorAll('div[role="textbox"][contenteditable="true"]'));
+      for (var i = 0; i < boxes.length; i++) {
+        var label = ((boxes[i].getAttribute('aria-label') || '') + ' ' + (boxes[i].innerText || '')).toLowerCase();
+        if (label.indexOf('comment') !== -1 || label.indexOf('write a public comment') !== -1 || label.indexOf('write an answer') !== -1) {
+          boxes[i].scrollIntoView({block: 'center'});
+          var r = boxes[i].getBoundingClientRect();
+          if (r.width > 40 && r.height > 10) {
+            boxes[i].focus();
+            return { ok: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+          }
+        }
+      }
+      return { ok: false };
+    })()"""
+    res = await cdp.eval(focus_js)
+    if not isinstance(res, dict) or not res.get("ok"):
+        return False, "comment_box_not_found"
+    await cdp.click_point(res["x"], res["y"])
+    await asyncio.sleep(0.4)
+    await cdp.clear_focused_input()
+    await cdp.insert_text_and_enter(comment_text, submit=send)
+    await asyncio.sleep(2.0 if send else 0.5)
+    return True, "sent" if send else "dry_run_filled"
+
+
+async def _send_messenger_dm_from_profile_or_thread(
+    cdp: CDPSession,
+    profile_url: str,
+    thread_id: str,
+    dm_text: str,
+    *,
+    send: bool,
+) -> tuple[bool, str, str]:
+    """Open Facebook Messenger chat strictly via facebook.com (never messenger.com), fill & optionally send."""
+    if thread_id:
+        target_url = f"https://www.facebook.com/messages/t/{thread_id}"
+        await cdp.navigate(target_url, wait_s=4.0)
+        await _dismiss_fb_scam_modal(cdp)
+    elif profile_url and dumptruck_safety.is_allowed_facebook_url(profile_url):
+        await cdp.navigate(profile_url, wait_s=4.0)
+        # Click "Message" button on profile/page
+        click_msg_js = """(function(){
+          var btns = Array.prototype.slice.call(document.querySelectorAll('div[role="button"], a[role="button"]'));
+          for (var i = 0; i < btns.length; i++) {
+            var t = (btns[i].innerText || '').trim().toLowerCase();
+            var al = (btns[i].getAttribute('aria-label') || '').trim().toLowerCase();
+            if (t === 'message' || al === 'message' || t === 'send message') {
+              var r = btns[i].getBoundingClientRect();
+              if (r.width > 20 && r.height > 10) {
+                return { ok: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+              }
+            }
+          }
+          return { ok: false };
+        })()"""
+        btn = await cdp.eval(click_msg_js)
+        if not isinstance(btn, dict) or not btn.get("ok"):
+            return False, "message_button_not_found", thread_id
+        await cdp.click_point(btn["x"], btn["y"])
+        await asyncio.sleep(3.5)
+        await _dismiss_fb_scam_modal(cdp)
+    else:
+        return False, "no_profile_or_thread", thread_id
+
+    # Locate Messenger composer box
+    focus_dm_js = """(function(){
+      var boxes = Array.prototype.slice.call(document.querySelectorAll('div[role="textbox"][contenteditable="true"]'));
+      for (var i = boxes.length - 1; i >= 0; i--) {
+        var al = (boxes[i].getAttribute('aria-label') || '').toLowerCase();
+        if (al.indexOf('message') !== -1 || al === 'aa') {
+          var r = boxes[i].getBoundingClientRect();
+          if (r.width > 40 && r.height > 10) {
+            boxes[i].focus();
+            return { ok: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+          }
+        }
+      }
+      return { ok: false };
+    })()"""
+    dm_box = await cdp.eval(focus_dm_js)
+    if not isinstance(dm_box, dict) or not dm_box.get("ok"):
+        return False, "messenger_composer_not_found", thread_id
+
+    await cdp.click_point(dm_box["x"], dm_box["y"])
+    await asyncio.sleep(0.4)
+    await cdp.clear_focused_input()
+    await cdp.insert_text_and_enter(dm_text, submit=send)
+    await asyncio.sleep(2.5 if send else 0.5)
+
+    cur_url = str(await cdp.eval("window.location.href") or "")
+    captured_tid = dumptruck_safety.extract_messenger_thread_id(cur_url) or thread_id
+    return True, ("sent" if send else "dry_run_filled"), captured_tid
+
+
+async def run_engage(args: argparse.Namespace) -> dict[str, Any]:
+    port = int(args.port)
+    leads_csv = Path(getattr(args, "csv", DEFAULT_LEADS_CSV))
+    state_path = Path(getattr(args, "state_path", dumptruck_state.DEFAULT_STATE_FILE))
+    lock_path = Path(getattr(args, "lock_path", dumptruck_lock.DEFAULT_LOCK_FILE))
+    mode = str(getattr(args, "mode", "both")).lower().strip()
+    limit = int(getattr(args, "limit", 2))
+    daily_cap = int(getattr(args, "daily_cap", 5))
+    delay = float(getattr(args, "delay", 45.0))
+    send = bool(getattr(args, "send", False))
+    yes = bool(getattr(args, "yes", False))
+    preview_only = bool(getattr(args, "preview_only", False))
+    operator_filter = (getattr(args, "operator", "") or "").strip().lower()
+    use_llm = not bool(getattr(args, "no_llm", False))
+    backend = str(getattr(args, "backend", "qwen"))
+
+    state = dumptruck_state.load_state(state_path)
+    today = datetime.date.today().isoformat()
+    result = {"previewed": 0, "sent": 0, "skipped": 0, "stop": ""}
+
+    if send:
+        paused, why = dumptruck_safety.is_automation_paused(BASE_DIR, state)
+        if paused and not getattr(args, "ignore_pause", False):
+            print(f"[Engage] Blocked (paused: {why})")
+            result["stop"] = why
+            return result
+        if not yes:
+            confirm = input("Type SEND to post live Facebook comments/DMs: ").strip()
+            if confirm != "SEND":
+                print("[Engage] Aborted (confirmation not received).")
+                return result
+
+    leads = load_leads_csv(leads_csv)
+    candidates = [
+        r
+        for r in leads
+        if (r.get("Outreach_Status") or "Pending") == "Pending"
+        and (not operator_filter or operator_filter in (r.get("Operator_Name") or "").lower())
+    ][:limit]
+
+    if not candidates:
+        print("[Engage] No Pending 18 CBM dump truck leads to contact.")
+        return result
+
+    if preview_only and not send:
+        v_idx = int(state.get("variant_index") or 0)
+        for row in candidates:
+            draft = dumptruck_llm.draft_initial_outreach(row, mode=mode, variant_index=v_idx, use_llm=use_llm, backend=backend)
+            v_idx += 1
+            print(f"\n--- PREVIEW: {row.get('Operator_Name')} ({row.get('Group_Name')}) ---")
+            if draft["comment"]:
+                print(f"[Comment]: {draft['comment']}")
+            if draft["dm"]:
+                print(f"[Messenger DM]: {draft['dm']}")
+            result["previewed"] += 1
+        return result
+
+    with dumptruck_lock.cdp_lock("engage", lock_file=lock_path) as acquired:
+        if not acquired:
+            print("[Engage] Skipped: Chrome :9227 lock held by another job.")
+            result["stop"] = "locked"
+            return result
+
+        tab = ensure_chrome_online(port, profile_dir=resolve_profile_dir(getattr(args, "profile_dir", "")))
+        async with CDPSession(tab["webSocketDebuggerUrl"]) as cdp:
+            for idx, row in enumerate(candidates):
+                if send and dumptruck_state.daily_engage_count(state, today) >= daily_cap:
+                    print(f"[Engage] Reached daily warm-up cap ({daily_cap}/day). Stopping cleanly.")
+                    result["stop"] = "daily_cap"
+                    break
+
+                v_idx = int(state.get("variant_index") or 0)
+                state["variant_index"] = v_idx + 1
+                draft = dumptruck_llm.draft_initial_outreach(row, mode=mode, variant_index=v_idx, use_llm=use_llm, backend=backend)
+                post_url = row.get("Post_URL") or ""
+                post_key = post_url or f"op:{row.get('Operator_Name', '')}"
+
+                comment_ok = False
+                dm_ok = False
+
+                # Step 1: Comment under group post
+                if mode in ("both", "comment") and post_url and draft["comment"]:
+                    if send and dumptruck_state.is_post_claimed(state, post_key, "comment"):
+                        print(f"  [Skip Comment] Already claimed {post_key}")
+                    else:
+                        url = await cdp.navigate(post_url, wait_s=4.0)
+                        url, txt = await cdp.page_url_and_text()
+                        gate = _handle_fb_gate(state, url, page_text=txt, context=f"comment:{row.get('Operator_Name')}", state_path=state_path)
+                        if gate:
+                            result["stop"] = gate
+                            break
+                        if send:
+                            # Claim BEFORE typing/sending to guarantee zero double-comments
+                            dumptruck_state.claim_post_engagement(state, post_key, "comment")
+                            dumptruck_state.save_state(state, state_path)
+                        ok_c, status_c = await _post_comment_on_current_page(cdp, draft["comment"], send=send)
+                        comment_ok = ok_c
+                        print(f"  [Comment -> {row.get('Operator_Name')}] {status_c}")
+                        if send and ok_c:
+                            row["Comment_Status"] = "Sent"
+
+                # Step 2: Messenger DM
+                if mode in ("both", "dm") and draft["dm"]:
+                    if send and dumptruck_state.is_post_claimed(state, post_key, "dm"):
+                        print(f"  [Skip DM] Already claimed {post_key}")
+                    else:
+                        if send:
+                            dumptruck_state.claim_post_engagement(state, post_key, "dm")
+                            dumptruck_state.save_state(state, state_path)
+                        ok_d, status_d, captured_tid = await _send_messenger_dm_from_profile_or_thread(
+                            cdp,
+                            row.get("Author_Profile_URL") or "",
+                            row.get("Messenger_Thread_ID") or "",
+                            draft["dm"],
+                            send=send,
+                        )
+                        url, txt = await cdp.page_url_and_text()
+                        gate = _handle_fb_gate(state, url, page_text=txt, context=f"dm:{row.get('Operator_Name')}", state_path=state_path)
+                        if gate:
+                            result["stop"] = gate
+                            break
+                        dm_ok = ok_d
+                        if captured_tid:
+                            row["Messenger_Thread_ID"] = captured_tid
+                            state.setdefault("thread_to_lead", {})[captured_tid] = row.get("Operator_Name", "")
+                        print(f"  [Messenger DM -> {row.get('Operator_Name')}] {status_d} (tid={captured_tid or 'pending'})")
+                        if send and ok_d:
+                            row["DM_Status"] = "Sent"
+
+                if send and (comment_ok or dm_ok):
+                    row["Outreach_Status"] = "Contacted"
+                    row["Date_Contacted"] = today
+                    dumptruck_state.record_engage_sent(state, today)
+                    save_leads_csv(leads_csv, leads)
+                    dumptruck_state.save_state(state, state_path)
+                    result["sent"] += 1
+                    if idx < len(candidates) - 1 and delay > 0:
+                        jitter = delay * random.uniform(0.85, 1.3)
+                        print(f"  [Throttle] Sleeping {jitter:.1f}s before next operator...")
+                        await asyncio.sleep(jitter)
+                else:
+                    result["previewed"] += 1
+
+    return result
+
+
+async def run_inbox(args: argparse.Namespace) -> dict[str, Any]:
+    port = int(args.port)
+    leads_csv = Path(getattr(args, "csv", DEFAULT_LEADS_CSV))
+    state_path = Path(getattr(args, "state_path", dumptruck_state.DEFAULT_STATE_FILE))
+    lock_path = Path(getattr(args, "lock_path", dumptruck_lock.DEFAULT_LOCK_FILE))
+    limit = int(getattr(args, "limit", 15))
+    max_replies = int(getattr(args, "max_replies", 6))
+    send = bool(getattr(args, "send", False))
+    use_llm = not bool(getattr(args, "no_llm", False))
+    backend = str(getattr(args, "backend", "qwen"))
+
+    state = dumptruck_state.load_state(state_path)
+    today = datetime.date.today().isoformat()
+    summary = {"scanned": 0, "matched": 0, "quotes_updated": 0, "replied": 0, "needs_human": 0, "stop": ""}
+
+    if send:
+        paused, why = dumptruck_safety.is_automation_paused(BASE_DIR, state)
+        if paused and not getattr(args, "ignore_pause", False):
+            print(f"[Inbox] Skipped live replies (paused: {why})")
+            summary["stop"] = why
+            return summary
+
+    with dumptruck_lock.cdp_lock("inbox", lock_file=lock_path) as acquired:
+        if not acquired:
+            print("[Inbox] Skipped: Chrome :9227 lock held by another job.")
+            summary["stop"] = "locked"
+            return summary
+
+        tab = ensure_chrome_online(port, profile_dir=resolve_profile_dir(getattr(args, "profile_dir", "")))
+        leads = load_leads_csv(leads_csv)
+
+        async with CDPSession(tab["webSocketDebuggerUrl"]) as cdp:
+            url = await cdp.navigate(FACEBOOK_MESSAGES_URL, wait_s=4.5)
+            url, txt = await cdp.page_url_and_text()
+            gate = _handle_fb_gate(state, url, page_text=txt, context="messages/t", state_path=state_path)
+            if gate:
+                summary["stop"] = gate
+                return summary
+            await _dismiss_fb_scam_modal(cdp)
+
+            list_js = f"""(function(){{
+              var out = [];
+              var seen = {{}};
+              var links = Array.prototype.slice.call(document.querySelectorAll('a[href*="/messages/"]'));
+              for (var i = 0; i < links.length && out.length < {limit}; i++) {{
+                var h = links[i].href || '';
+                if (h.indexOf('/t/') === -1) continue;
+                var parts = h.split('/t/');
+                var tid = (parts[1] || '').split('/')[0].split('?')[0];
+                if (!tid || seen[tid]) continue;
+                var name = (links[i].innerText || '').trim().split('\\n')[0].trim();
+                seen[tid] = true;
+                out.push({{ thread_id: tid, url: h, display_name: name }});
+              }}
+              return out;
+            }})()"""
+            threads = await cdp.eval(list_js) or []
+            if not isinstance(threads, list):
+                threads = []
+
+            for th in threads:
+                summary["scanned"] += 1
+                tid = str(th.get("thread_id") or "").strip()
+                disp = str(th.get("display_name") or "").strip()
+                lead = match_thread_to_lead(tid, disp, leads, state)
+                if lead is None:
+                    # Strict allowlist: NEVER touch personal/unrelated Facebook chats!
+                    continue
+
+                summary["matched"] += 1
+                if tid and not lead.get("Messenger_Thread_ID"):
+                    lead["Messenger_Thread_ID"] = tid
+                    state.setdefault("thread_to_lead", {})[tid] = lead["Operator_Name"]
+
+                t_url = str(th.get("url") or f"https://www.facebook.com/messages/t/{tid}")
+                if not dumptruck_safety.is_allowed_facebook_url(t_url):
+                    continue
+                await cdp.navigate(t_url, wait_s=3.5)
+                await _dismiss_fb_scam_modal(cdp)
+
+                read_js = """(function(){
+                  var rows = Array.prototype.slice.call(document.querySelectorAll('div[role="row"], div[dir="auto"]'));
+                  var msgs = [];
+                  var atts = [];
+                  var main = document.querySelector('div[role="main"]') || document.body;
+                  var texts = Array.prototype.slice.call(main.querySelectorAll('div[dir="auto"]'));
+                  for (var i = 0; i < texts.length; i++) {
+                    var t = (texts[i].innerText || '').trim();
+                    if (t && t.length >= 2 && t.length <= 1500) {
+                      msgs.push(t);
+                    }
+                  }
+                  var files = Array.prototype.slice.call(main.querySelectorAll('a[download], a[href*=".pdf"], a[href*=".xlsx"], img[alt*="Open photo"]'));
+                  for (var j = 0; j < files.length; j++) {
+                    atts.push({ type: 'file', name: files[j].getAttribute('alt') || files[j].getAttribute('download') || files[j].href || 'attachment' });
+                  }
+                  return { messages: msgs.slice(-12), attachments: atts.slice(-4) };
+                })()"""
+                convo_data = await cdp.eval(read_js) or {}
+                raw_msgs = convo_data.get("messages") or []
+                raw_atts = convo_data.get("attachments") or []
+                if not raw_msgs:
+                    continue
+
+                last_text = str(raw_msgs[-1])
+                msg_hash = hashlib.sha256(f"{tid}|{last_text}".encode("utf-8")).hexdigest()[:16]
+                if state.get("last_hash", {}).get(tid) == msg_hash:
+                    continue
+
+                joined_text = "\n".join(str(m) for m in raw_msgs[-6:])
+                quote = dumptruck_llm.extract_quote_from_text(joined_text, backend=backend, use_llm=use_llm)
+                if apply_extracted_quote(lead, quote):
+                    summary["quotes_updated"] += 1
+                    save_leads_csv(leads_csv, leads)
+
+                dumptruck_state.append_transcript(
+                    state,
+                    {
+                        "at": datetime.datetime.now().isoformat(timespec="seconds"),
+                        "thread_id": tid,
+                        "operator": lead["Operator_Name"],
+                        "last_message": last_text[:400],
+                    },
+                )
+
+                if dumptruck_safety.is_ai_bot_message(last_text) or dumptruck_safety.is_ack_only(last_text):
+                    state.setdefault("last_hash", {})[tid] = msg_hash
+                    dumptruck_state.save_state(state, state_path)
+                    continue
+
+                if dumptruck_safety.has_media_attachment(raw_atts, text=last_text):
+                    dumptruck_state.flag_needs_human(
+                        state,
+                        {
+                            "at": datetime.datetime.now().isoformat(timespec="seconds"),
+                            "thread_id": tid,
+                            "operator": lead["Operator_Name"],
+                            "reason": "media_or_ratecard_attachment",
+                            "snippet": last_text[:200],
+                        },
+                    )
+                    summary["needs_human"] += 1
+                    state.setdefault("last_hash", {})[tid] = msg_hash
+                    dumptruck_state.save_state(state, state_path)
+                    continue
+
+                missing = missing_quote_fields(lead)
+                if not missing:
+                    state.setdefault("last_hash", {})[tid] = msg_hash
+                    dumptruck_state.save_state(state, state_path)
+                    continue
+
+                if summary["replied"] >= max_replies or dumptruck_state.daily_reply_count(state, tid, today) >= 3:
+                    continue
+
+                draft_res = dumptruck_llm.draft_messenger_reply(
+                    lead,
+                    [{"sender": "them", "text": str(m)} for m in raw_msgs[-6:]],
+                    missing,
+                    backend=backend,
+                    use_llm=use_llm,
+                )
+                reply_text = draft_res.get("reply", "")
+                if draft_res.get("needs_human"):
+                    dumptruck_state.flag_needs_human(
+                        state,
+                        {
+                            "at": datetime.datetime.now().isoformat(timespec="seconds"),
+                            "thread_id": tid,
+                            "operator": lead["Operator_Name"],
+                            "reason": draft_res.get("reason") or "complex_question",
+                            "snippet": last_text[:200],
+                        },
+                    )
+                    summary["needs_human"] += 1
+
+                if reply_text:
+                    ok_v, _ = dumptruck_safety.validate_outbound_reply(reply_text)
+                    if ok_v:
+                        if send:
+                            ok_s, st_s, _ = await _send_messenger_dm_from_profile_or_thread(
+                                cdp, "", tid, reply_text, send=True
+                            )
+                            if ok_s:
+                                dumptruck_state.record_reply_sent(state, tid, today)
+                                lead["Outreach_Status"] = lead.get("Outreach_Status") if lead.get("Outreach_Status") == "Quoted" else "Replied"
+                                save_leads_csv(leads_csv, leads)
+                                summary["replied"] += 1
+                                print(f"  [Inbox Reply Sent -> {lead['Operator_Name']}] {reply_text[:100]}")
+                        else:
+                            print(f"  [Inbox Dry-Run -> {lead['Operator_Name']}] {reply_text[:120]}")
+
+                state.setdefault("last_hash", {})[tid] = msg_hash
+                dumptruck_state.save_state(state, state_path)
+
+    print(f"[Inbox] Summary: {summary}")
+    return summary
+
+
+async def run_reply(args: argparse.Namespace) -> int:
+    port = int(args.port)
+    leads_csv = Path(getattr(args, "csv", DEFAULT_LEADS_CSV))
+    state_path = Path(getattr(args, "state_path", dumptruck_state.DEFAULT_STATE_FILE))
+    lock_path = Path(getattr(args, "lock_path", dumptruck_lock.DEFAULT_LOCK_FILE))
+    operator_q = (args.operator or "").strip().lower()
+    message = (args.message or "").strip()
+    send = bool(getattr(args, "send", False))
+
+    ok_v, err = dumptruck_safety.validate_outbound_reply(message)
+    if not ok_v:
+        print(f"[BLOCKED] Outbound reply rejected by safety validator: {err}", file=sys.stderr)
+        return 1
+
+    state = dumptruck_state.load_state(state_path)
+    if send:
+        paused, why = dumptruck_safety.is_automation_paused(BASE_DIR, state)
+        if paused and not getattr(args, "ignore_pause", False):
+            print(f"[BLOCKED] Automation paused: {why}", file=sys.stderr)
+            return 1
+
+    leads = load_leads_csv(leads_csv)
+    target = next((r for r in leads if operator_q in (r.get("Operator_Name") or "").lower()), None)
+    if not target:
+        print(f"[ERROR] Operator matching '{args.operator}' not found in {leads_csv.name}.", file=sys.stderr)
+        return 1
+
+    with dumptruck_lock.cdp_lock("reply", lock_file=lock_path) as acquired:
+        if not acquired:
+            print("[Reply] Skipped: Chrome :9227 lock held.")
+            return 1
+        tab = ensure_chrome_online(port, profile_dir=resolve_profile_dir(getattr(args, "profile_dir", "")))
+        async with CDPSession(tab["webSocketDebuggerUrl"]) as cdp:
+            ok_s, st_s, tid = await _send_messenger_dm_from_profile_or_thread(
+                cdp,
+                target.get("Author_Profile_URL") or "",
+                target.get("Messenger_Thread_ID") or "",
+                message,
+                send=send,
+            )
+            if tid and not target.get("Messenger_Thread_ID"):
+                target["Messenger_Thread_ID"] = tid
+                save_leads_csv(leads_csv, leads)
+            print(f"[Reply -> {target['Operator_Name']}] {st_s} (ok={ok_s})")
+            return 0 if ok_s else 1
+
+
+async def run_auto(args: argparse.Namespace) -> int:
+    groups = load_groups_csv(Path(getattr(args, "groups_csv", DEFAULT_GROUPS_CSV)))
+    if not groups:
+        await run_discover_groups(args)
+    await run_search(args)
+    await run_engage(args)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="18 CBM Dump Truck Facebook Groups & Messenger Sourcing Agent")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT, help="Chrome CDP port (default 9227)")
+    p.add_argument("--profile-dir", default="", help="Dedicated Chrome profile path override")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("launch", help="Launch dedicated Facebook Chrome on port 9227")
+    sub.add_parser("status", help="Show Chrome CDP, FB groups, and 18 CBM shortlist counts")
+    sub.add_parser("check-login", help="Check Facebook login/checkpoint state on Chrome :9227")
+
+    p_disc = sub.add_parser("discover-groups", help="Discover PH dump truck Facebook groups")
+    p_disc.add_argument("--query", default="", help="Optional single group search query")
+    p_disc.add_argument("--max-queries", type=int, default=4)
+    p_disc.add_argument("--scrolls", type=int, default=3)
+    p_disc.add_argument("--no-joined", action="store_true")
+    p_disc.add_argument("--seed-only", action="store_true")
+
+    p_search = sub.add_parser("search", help="Search ALL FB groups + global posts for 18 CBM dump trucks for rent")
+    p_search.add_argument("--query", default="18 cbm dump truck for rent")
+    p_search.add_argument("--max-groups", type=int, default=5)
+    p_search.add_argument("--scrolls", type=int, default=3)
+    p_search.add_argument("--groups-only", action="store_true")
+    p_search.add_argument("--backend", default="qwen")
+    p_search.add_argument("--no-llm", action="store_true")
+    p_search.add_argument("--ignore-pause", action="store_true")
+
+    p_eng = sub.add_parser("engage", help="Comment on matching FB group posts + send Messenger DM")
+    p_eng.add_argument("--mode", choices=["both", "comment", "dm"], default="both")
+    p_eng.add_argument("--operator", default="")
+    p_eng.add_argument("--limit", type=int, default=2)
+    p_eng.add_argument("--daily-cap", type=int, default=5)
+    p_eng.add_argument("--delay", type=float, default=45.0)
+    p_eng.add_argument("--backend", default="qwen")
+    p_eng.add_argument("--no-llm", action="store_true")
+    p_eng.add_argument("--preview-only", action="store_true")
+    p_eng.add_argument("--send", action="store_true")
+    p_eng.add_argument("--yes", action="store_true")
+    p_eng.add_argument("--ignore-pause", action="store_true")
+
+    p_inb = sub.add_parser("inbox", help="Watch Facebook Messenger for replies & extract PHP rental quotes")
+    p_inb.add_argument("--limit", type=int, default=15)
+    p_inb.add_argument("--max-replies", type=int, default=6)
+    p_inb.add_argument("--backend", default="qwen")
+    p_inb.add_argument("--no-llm", action="store_true")
+    p_inb.add_argument("--send", action="store_true")
+    p_inb.add_argument("--ignore-pause", action="store_true")
+
+    p_rep = sub.add_parser("reply", help="Send a validated manual follow-up in Facebook Messenger")
+    p_rep.add_argument("--operator", required=True)
+    p_rep.add_argument("--message", required=True)
+    p_rep.add_argument("--send", action="store_true")
+    p_rep.add_argument("--ignore-pause", action="store_true")
+
+    p_auto = sub.add_parser("auto", help="One-step: discover groups + search 18 CBM posts + comment/DM engage")
+    p_auto.add_argument("--query", default="18 cbm dump truck for rent")
+    p_auto.add_argument("--max-queries", type=int, default=3)
+    p_auto.add_argument("--max-groups", type=int, default=5)
+    p_auto.add_argument("--scrolls", type=int, default=3)
+    p_auto.add_argument("--mode", choices=["both", "comment", "dm"], default="both")
+    p_auto.add_argument("--limit", type=int, default=2)
+    p_auto.add_argument("--daily-cap", type=int, default=5)
+    p_auto.add_argument("--delay", type=float, default=45.0)
+    p_auto.add_argument("--backend", default="qwen")
+    p_auto.add_argument("--no-llm", action="store_true")
+    p_auto.add_argument("--send", action="store_true")
+    p_auto.add_argument("--yes", action="store_true")
+    p_auto.add_argument("--ignore-pause", action="store_true")
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.cmd == "launch":
+        return run_launch(args)
+    if args.cmd == "status":
+        return run_status(args)
+    if args.cmd == "check-login":
+        return asyncio.run(run_check_login(args))
+    if args.cmd == "discover-groups":
+        asyncio.run(run_discover_groups(args))
+        return 0
+    if args.cmd == "search":
+        asyncio.run(run_search(args))
+        return 0
+    if args.cmd == "engage":
+        asyncio.run(run_engage(args))
+        return 0
+    if args.cmd == "inbox":
+        asyncio.run(run_inbox(args))
+        return 0
+    if args.cmd == "reply":
+        return asyncio.run(run_reply(args))
+    if args.cmd == "auto":
+        return asyncio.run(run_auto(args))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
