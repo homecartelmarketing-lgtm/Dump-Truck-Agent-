@@ -874,10 +874,19 @@ async def _extract_posts_from_page(cdp: CDPSession, default_group_name: str = ""
         if (cardAria.indexOf('comment by') === 0 || cardAria.indexOf('reply by') === 0) continue;
         var msgEl = card.querySelector('div[data-ad-preview="message"], div[data-ad-comet-preview="message"]');
         var msgTxt = msgEl ? (msgEl.innerText || '').trim() : '';
-        var fullTxt = (card.innerText || '').trim();
-        var txt = (msgTxt.length >= 20) ? msgTxt : fullTxt;
+        var dirParts = [];
+        if (msgTxt.length < 20) {
+          var dirEls = Array.prototype.slice.call(card.querySelectorAll('div[dir="auto"]'));
+          for (var d = 0; d < dirEls.length; d++) {
+            var dt = (dirEls[d].innerText || '').trim();
+            if (dt.length >= 4 && dt !== 'Facebook' && dirParts.indexOf(dt) === -1) dirParts.push(dt);
+          }
+        }
+        var dirTxt = dirParts.join('\\n').trim();
+        var fullLines = (card.innerText || '').split('\\n').filter(function(ln){ return ln.trim() !== 'Facebook'; });
+        var fullTxt = fullLines.join('\\n').trim();
+        var txt = (msgTxt.length >= 20) ? msgTxt : ((dirTxt.length >= 25) ? dirTxt : fullTxt);
         if (txt.length < 25) continue;
-        if (txt.indexOf('Facebook\\nFacebook\\nFacebook') === 0) continue;
 
         var postUrl = '';
         var pcbId = '';
@@ -897,7 +906,16 @@ async def _extract_posts_from_page(cdp: CDPSession, default_group_name: str = ""
             var afterPcb = h.split('set=pcb.')[1] || '';
             pcbId = afterPcb.split('&')[0].split('/')[0];
           }
-          if (!groupUrl && h.indexOf('/groups/') !== -1 && h.indexOf('/posts/') === -1 && h.indexOf('/permalink/') === -1 && h.indexOf('/user/') === -1) {
+          if (!pcbId && h.indexOf('set=gm.') !== -1) {
+            var afterGm = h.split('set=gm.')[1] || '';
+            pcbId = afterGm.split('&')[0].split('/')[0];
+          }
+          if (!groupUrl && h.indexOf('idorvanity=') !== -1) {
+            var afterIdor = h.split('idorvanity=')[1] || '';
+            var idorSlug = afterIdor.split('&')[0].split('/')[0];
+            if (idorSlug && idorSlug.length >= 3) groupUrl = 'https://www.facebook.com/groups/' + idorSlug + '/';
+          }
+          if (!groupUrl && h.indexOf('/groups/') !== -1 && h.indexOf('/posts/') === -1 && h.indexOf('/permalink/') === -1 && h.indexOf('/user/') === -1 && h.indexOf('/search/') === -1) {
             groupUrl = h;
             if (lt && lt.length > 2) groupName = lt.split('\\n')[0].trim();
             else if (al && al.length > 2) groupName = al;
@@ -1591,6 +1609,9 @@ async def run_engage(args: argparse.Namespace) -> dict[str, Any]:
                             row["DM_Status"] = "Sent"
                             row["Outreach_Status"] = "Contacted"
                             row["Date_Contacted"] = today
+                            save_leads_csv(leads_csv, leads)
+                        elif send and status_d == "message_button_not_found":
+                            row["DM_Status"] = "Restricted"
                             save_leads_csv(leads_csv, leads)
 
                 if send:
