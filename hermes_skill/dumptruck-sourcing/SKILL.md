@@ -14,11 +14,16 @@ Operates the local **18 CBM ("18bm") Dump Truck Rental** Facebook automation ins
 
 ## STRICT NON-NEGOTIABLE RULES
 1. **Facebook-Only Outreach:** Operate strictly on `https://*.facebook.com` (Group comments + `https://www.facebook.com/messages/t/`). Never navigate to `messenger.com` directly.
-2. **18 CBM For-Rent Filter:** Qualify only **18 CBM (18bm / 10W / 12W) dump trucks FOR RENT**. Reject "LF / Looking For" renter posts, "For Sale Only", tiny 4W/6W trucks (<15 CBM), hiring, and parts.
-3. **Strict Messenger Allowlist:** `inbox` only replies to active leads in `dumptruck_shortlist.csv`. Never touch personal or unrelated Facebook chats.
-4. **Workspace Fence:** Only operate inside `C:/Users/User/Desktop/Dump Truck Agent` and Chrome `:9227` (Dashboard `:8789`). Never touch Warehouse `:9225` or Freight `:9223`.
-5. **Checkpoint & Login Gate:** Never bypass Facebook login, 2FA, CAPTCHAs, or checkpoints — stop immediately and tell the user to resolve them in Chrome `:9227`.
-6. **Kill Switch:** Respect `data/PAUSE_AUTOMATION` — never run `--send` while paused unless the user explicitly asks to resume.
+2. **10-Wheeler >=18 CBM Standard Dump Truck & Target Price <= PHP 15,000:**
+   - Qualify **10-wheeler (`10W`) standard dump trucks FOR RENT** with capacity **18 CBM and ABOVE (`>= 18 CBM`, e.g., 18, 20, 22, 24 CBM+)**. **Bigger than 18 CBM at `<= ₱15,000` is TOP PRIORITY!**
+   - **Target Price: `₱15,000 pababa` (`<= PHP 15,000`)** — negotiate politely toward `<= ₱15,000` if quoted higher.
+   - **STRICTLY NO WING TYPE:** Hard-reject wing van, wing-type, wingbody, and closed van trucks.
+   - Also reject "LF / Looking For" renter posts, "For Sale Only", `< 18 CBM` / 4W / 6W trucks, hiring, and parts.
+3. **Find & Message Workflow:** Discover groups (`discover-groups`), harvest matching `>= 18 CBM` 10W dump trucks (`search`), then immediately engage matched operators via Comment + Messenger DM (`engage` / `auto` / `dumptruck_jobs.py drive`) and negotiate in Messenger (`inbox`).
+4. **Strict Messenger Allowlist:** `inbox` only replies to active leads in `dumptruck_shortlist.csv`. Never touch personal or unrelated Facebook chats.
+5. **Workspace Fence:** Only operate inside `C:/Users/User/Desktop/Dump Truck Agent` and Chrome `:9227` (Dashboard `:8789`). Never touch Warehouse `:9225` or Freight `:9223`.
+6. **Checkpoint & Login Gate:** Never bypass Facebook login, 2FA, CAPTCHAs, or checkpoints — stop immediately and tell the user to resolve them in Chrome `:9227`.
+7. **Kill Switch:** Respect `data/PAUSE_AUTOMATION` — never run `--send` while paused unless the user explicitly asks to resume.
 
 ## Quick Commands (Run from project root)
 

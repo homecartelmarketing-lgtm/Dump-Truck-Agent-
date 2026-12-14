@@ -1,17 +1,20 @@
 # Dump Truck Rental Requirements (Editable Fixed Buyer Facts)
 # Edit any line below anytime — dumptruck_llm.py and dumptruck_agent.py read this file dynamically.
 
-REQUIRED_TRUCK: 18 CBM (18bm / 18 cubic meter) Dump Truck (10-wheeler or 12-wheeler, heavy-duty)
-UNITS_NEEDED: Open / flexible (please confirm how many 18 CBM units are currently available)
+REQUIRED_TRUCK: 10-Wheeler (10W) Standard Dump Truck ONLY — STRICTLY NOT WING TYPE (no wing van, no wingbody, no closed van)
+MIN_CAPACITY: 18 CBM (18bm) and ABOVE (>= 18 CBM; bigger than 18 CBM such as 20 CBM / 22 CBM / 24 CBM is EVEN BETTER!)
+TARGET_PRICE_PHP: PHP 15,000 pababa (<= PHP 15,000 target rate; bigger than 18 CBM at <= PHP 15,000 is TOP PRIORITY!)
+UNITS_NEEDED: Open / flexible (confirm how many 10-wheeler >=18 CBM standard dump trucks are available)
 PROJECT_LOCATION: Philippines — [EDIT: ilagay ang exact site / province / quarry-to-site route kung finalized na]
-RENTAL_DURATION: Open — looking for competitive monthly, daily, per-trip, or per-CBM rental options
-LEASE_PREFERENCE: Please quote both Dry Lease (bare truck) and Wet Lease (with driver & diesel) if available
-HAULING_MATERIAL: General construction / earthworks / aggregates / panambak hauling (confirm accepted materials)
+RENTAL_DURATION: Open — looking for competitive daily, per-trip, or monthly rental options
+LEASE_PREFERENCE: Quote both Dry Lease (bare unit) and Wet Lease (with driver & diesel) if available
+HAULING_MATERIAL: General construction / earthworks / aggregates / panambak hauling
 REQUIRED_QUOTE_ITEMS:
-- Exact dump box capacity (must be 18 CBM / 18bm; confirm 10W or 12W and brand e.g. HOWO, Shacman, FAW, Isuzu, Hino)
-- Rental rate in PHP (monthly, daily, per-trip, and/or per-CBM)
-- Inclusions: with/without driver, with/without diesel/fuel, maintenance/tires
-- Number of available 18 CBM units and earliest mobilization date
-- Current garage/unit location and mobilization/demobilization fee (if any)
-- Payment terms (deposit, weekly/bi-monthly/monthly billing, OR/invoice availability)
-COMMUNICATION_POLICY: Keep all initial inquiries, rate cards, and follow-ups strictly inside Facebook (Group comment + Facebook Messenger). Do not invent project site details that are not listed above; if asked for exact site or target budget not yet specified, politely say our project engineer/boss will confirm the exact site details once we compile available 18 CBM unit rates.
+- Confirmed standard 10-wheeler dump truck (HINDI wing type / wing van)
+- Exact dump box capacity (minimum 18 CBM / 18bm; mas malaki sa 18 CBM e.g. 20–24 CBM mas okay!)
+- Best rental rate in PHP (target budget: PHP 15,000 pababa)
+- Inclusions: with/without driver, with/without diesel/fuel, maintenance
+- Number of available units, truck brand/model (HOWO, Shacman, FAW, Isuzu, Hino), and garage location
+- Earliest mobilization date and payment terms
+NEGOTIATION_RULE: If operator quotes above PHP 15,000, keep them in the shortlist and politely ask once in Taglish if they can adjust to PHP 15,000 or lower (especially for >= 18 CBM 10-wheeler units).
+COMMUNICATION_POLICY: Keep all initial inquiries, rate cards, and follow-ups strictly inside Facebook (Group comment + Facebook Messenger). Do not invent project site details not listed above.

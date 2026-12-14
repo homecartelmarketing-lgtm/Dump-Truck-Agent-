@@ -15,6 +15,7 @@ from typing import Any
 
 from dumptruck_safety import (
     heuristic_screen_post,
+    is_wing_type_text,
     load_approved_rules,
     validate_outbound_comment,
     validate_outbound_reply,
@@ -26,6 +27,8 @@ DEFAULT_TEMPLATE_FILE = BASE_DIR / "inquiry_template.txt"
 DEFAULT_QWEN_MODEL = os.environ.get("DUMPTRUCK_QWEN_MODEL", "qwen3.8-flash")
 DEFAULT_QWEN_BASE_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
 DEFAULT_AGY_MODEL = os.environ.get("DUMPTRUCK_AGY_MODEL", "gemini-4-hydrogen-high")
+MIN_CAPACITY_CBM = 18
+TARGET_RATE_PHP = 15000
 
 _FALLBACK_COMMENTS = [
     "Hi po, interested po kami sa 18 CBM dump truck for rent. Pwede po malaman monthly/daily/per-trip rate, kung may driver at diesel, ilan available units, at location? Nag-PM na rin po kami sa Messenger.",
@@ -556,10 +559,13 @@ def qualify_post(
         }
 
     prompt = (
-        "Decide if this Facebook Group post is a genuine OFFER of an 18 CBM (18bm / 10W / 12W) dump truck FOR RENT in the Philippines.\n"
-        "Reject if: someone is LOOKING FOR (LF) trucks to rent, selling trucks only (not renting), hiring drivers, selling parts, or only offering small 4W/6W (<15 CBM) trucks.\n"
+        "Decide if this Facebook Group post is a genuine OFFER of a 10-wheeler standard DUMP TRUCK (NOT wing type / NOT wing van) "
+        "with capacity 18 CBM or ABOVE (>= 18 CBM, e.g. 18, 20, 22, 24 CBM — bigger than 18 CBM is even better) FOR RENT in the Philippines "
+        "(target budget <= PHP 15,000).\n"
+        "Reject if: wing van / wing type / wing body / closed van, someone is LOOKING FOR (LF) trucks to rent, selling trucks only (not renting), "
+        "hiring drivers, selling parts, or only offering small trucks (< 18 CBM, 4W/6W).\n"
         "Return strict JSON ONLY with keys: qualified (bool), confidence (high/medium/low), "
-        "capacity_cbm (string e.g. '18'), truck_type (string), unit_count (string), location (string), reason (string).\n\n"
+        "capacity_cbm (string e.g. '18' or '20'), truck_type (string e.g. 'HOWO 10W'), unit_count (string), location (string), reason (string).\n\n"
         f"GROUP: {group_name}\nAUTHOR: {author}\nPOST:\n{text[:2000]}"
     )
     try:
@@ -568,19 +574,25 @@ def qualify_post(
         if "qualified" in parsed:
             q_flag = _coerce_bool(parsed.get("qualified"))
             cap = _sanitize_llm_quote_field("Truck_Capacity_CBM", parsed.get("capacity_cbm")) or rx["Truck_Capacity_CBM"] or ("18" if heur else "")
-            # Enforce >=15 CBM minimum when capacity is explicitly identified
+            truck_type = str(parsed.get("truck_type") or rx["Truck_Type"])
+            llm_reason = str(parsed.get("reason") or reason)
+            # Enforce NO wing type & >=18 CBM minimum strictly
+            if is_wing_type_text(f"{truck_type} {llm_reason} {text}"):
+                q_flag = False
+                llm_reason = "wing-type / wing van excluded"
             if q_flag and cap:
                 m_num = re.search(r"\d+", cap)
-                if m_num and int(m_num.group(0)) < 15:
+                if m_num and int(m_num.group(0)) < MIN_CAPACITY_CBM:
                     q_flag = False
+                    llm_reason = f"capacity {cap} CBM below 18 CBM minimum"
             return {
                 "qualified": q_flag,
                 "confidence": str(parsed.get("confidence") or "medium"),
                 "capacity_cbm": cap,
-                "truck_type": str(parsed.get("truck_type") or rx["Truck_Type"]),
+                "truck_type": truck_type,
                 "unit_count": _sanitize_llm_quote_field("Unit_Count", parsed.get("unit_count")) or rx["Unit_Count"],
                 "location": str(parsed.get("location") or post.get("location") or ""),
-                "reason": str(parsed.get("reason") or reason),
+                "reason": llm_reason,
             }
     except Exception:
         pass
@@ -649,16 +661,23 @@ def draft_initial_outreach(
     return {"comment": comment_text, "dm": dm_text}
 
 
-def _fallback_missing_fields_reply(missing_fields: list[str]) -> str:
+def _fallback_missing_fields_reply(missing_fields: list[str], *, negotiate_price: bool = False) -> str:
     ask_map = {
-        "Rate": "rental rate po (monthly, daily, per trip, or per CBM)",
-        "Truck_Capacity_CBM": "kung confirmed 18 CBM (18bm) po ang capacity",
+        "Rate": "rental rate po (target budget namin PHP 15,000 pababa)",
+        "Truck_Capacity_CBM": "kung confirmed 18 CBM pataas (18/20/22 CBM) po at 10-wheeler standard dump truck (hindi wing type)",
         "Driver_Included": "kung kasama na po ang driver",
         "Fuel_Included": "kung kasama na po ang diesel/fuel (wet vs dry lease)",
-        "Unit_Count": "ilang 18 CBM units po ang available",
+        "Unit_Count": "ilang 10-wheeler 18 CBM+ units po ang available",
         "Location": "saan po current garage location ng units",
     }
     asked = [ask_map[f] for f in missing_fields if f in ask_map]
+    if negotiate_price:
+        extra = f" Pwede rin po pa-confirm {', '.join(asked[:3])}?" if asked else ""
+        return (
+            "Salamat po sa quote! Target budget po kasi ng boss namin ay PHP 15,000 pababa para sa 10-wheeler "
+            "18 CBM+ standard dump truck (hindi wing type — mas okay kung mas malaki pa sa 18 CBM at <= 15k). "
+            f"Kaya po ba ma-adjust sa PHP 15,000 or lower?{extra}"
+        )
     if not asked:
         return (
             "Salamat po sa details! I-compile po namin ito para sa boss namin at mag-update po kami "
@@ -673,25 +692,34 @@ def draft_messenger_reply(
     messages: list[dict[str, str]],
     missing_fields: list[str],
     *,
+    negotiate_price: bool = False,
     backend: str = "qwen",
     use_llm: bool = True,
     spec_path: Path | None = None,
     env_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Draft a validated Taglish Messenger reply asking only for missing rental details."""
-    fallback = _fallback_missing_fields_reply(missing_fields)
+    """Draft a validated Taglish Messenger reply asking for missing fields or negotiating <= PHP 15,000."""
+    fallback = _fallback_missing_fields_reply(missing_fields, negotiate_price=negotiate_price)
     if not use_llm:
         return {"reply": fallback, "needs_human": False, "reason": "deterministic fallback"}
 
     spec = load_rental_spec(spec_path)
     rules = "\n".join(f"- {r}" for r in load_approved_rules())
     convo = "\n".join(f"{m.get('sender', 'them')}: {m.get('text', '')}" for m in messages[-8:])
+    neg_note = (
+        "PRICE NEGOTIATION REQUIRED: Operator's quote is above our PHP 15,000 target. Politely ask if they can "
+        "adjust to PHP 15,000 or lower (especially for 10-wheeler >=18 CBM standard dump truck, not wing type)."
+        if negotiate_price
+        else ""
+    )
     prompt = (
-        "You are a polite Filipino procurement assistant sourcing 18 CBM dump trucks for rent via Facebook Messenger.\n"
-        "Respond naturally in concise Taglish (max 450 chars). Never invent project location or budget not in RENTAL SPEC. "
+        "You are a polite Filipino procurement assistant sourcing 10-wheeler standard DUMP TRUCKS (NOT wing type) "
+        "with capacity 18 CBM and above (bigger than 18 CBM is even better) at a target budget of PHP 15,000 or below via Facebook Messenger.\n"
+        "Respond naturally in concise Taglish (max 450 chars). Never invent project location not in RENTAL SPEC. "
         "Never include URLs, WhatsApp links, or code fences.\n"
+        f"{neg_note}\n"
         "Ask ONLY for the missing fields listed. If the operator asks a site/contract question not in RENTAL SPEC, "
-        "politely say our project engineer/boss will confirm the exact site details once we compile available 18 CBM rates, and set needs_human=true.\n"
+        "politely say our project engineer/boss will confirm the exact site details once we compile available 18 CBM+ rates, and set needs_human=true.\n"
         'Return strict JSON ONLY: {"reply": "...", "needs_human": false, "reason": "..."}\n\n'
         f"RENTAL SPEC:\n{spec}\n\nAPPROVED RULES:\n{rules}\n\n"
         f"OPERATOR: {lead_row.get('Operator_Name', '')}\n"

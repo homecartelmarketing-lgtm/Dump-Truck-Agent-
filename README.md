@@ -1,6 +1,6 @@
-# Dump Truck Agent — 18 CBM Facebook Groups & Messenger Rental Automation
+# Dump Truck Agent — >=18 CBM 10-Wheeler Dump Truck (No Wing Type, <= ₱15,000) Facebook Automation
 
-Autonomous **18 CBM ("18bm") dump truck for rent** discovery, Facebook Group commenting, and Facebook Messenger quote negotiation running on your **Hermes `dump-truck-agent` profile (`qwen3.8-flash`)**, connected to a dedicated logged-in Chrome (`port 9227`, isolated from main Chrome, Warehouse `:9225`, and Freight `:9223`) with a local operations dashboard (`http://127.0.0.1:8789`).
+Autonomous **10-wheeler standard dump truck (HINDI wing type), 18 CBM pataas (`>= 18 CBM`; mas okay kung mas malaki sa 18 CBM at `<= ₱15,000`)** discovery, Facebook Group commenting, and Facebook Messenger quote negotiation running on your **Hermes `dump-truck-agent` profile (`qwen3.8-flash`)**, connected to a dedicated logged-in Chrome (`port 9227`, isolated from main Chrome, Warehouse `:9225`, and Freight `:9223`) with a local operations dashboard (`http://127.0.0.1:8789`).
 
 ## Quick Start (3 Steps)
 1. **Customize your project details (optional, editable anytime):**

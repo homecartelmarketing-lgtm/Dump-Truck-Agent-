@@ -161,6 +161,12 @@
         ? `<a href="${escapeHtml(r.Post_URL)}" target="_blank" rel="noopener">${escapeHtml(r.Operator_Name)}</a>`
         : `<strong>${escapeHtml(r.Operator_Name)}</strong>`;
 
+      const pg = r.price_grade || {};
+      const pgCls = pg.tier === 'tier1_best' ? 'green' : pg.tier === 'on_target' ? 'blue' : pg.tier === 'negotiate' ? 'amber' : '';
+      const pgBadge = pg.label && pg.tier !== 'pending'
+        ? `<div style="margin-top:4px"><span class="badge ${pgCls}">${escapeHtml(pg.label)}</span></div>`
+        : '';
+
       return `<tr>
         <td class="mono">${escapeHtml(r.Rank)}</td>
         <td>
@@ -169,11 +175,11 @@
           ${r.Phone_Number ? `<div class="mono" style="font-size:11px">${escapeHtml(r.Phone_Number)}</div>` : ''}
         </td>
         <td>
-          <strong>${escapeHtml(r.Truck_Capacity_CBM || '18')} CBM</strong> ${escapeHtml(r.Truck_Type || '')}
+          <strong>${escapeHtml(r.Truck_Capacity_CBM || '≥18')} CBM</strong> ${escapeHtml(r.Truck_Type || '10W')}
           ${r.Unit_Count ? `<div style="font-size:11.5px;color:var(--muted)">${escapeHtml(r.Unit_Count)} units</div>` : ''}
         </td>
         <td>${escapeHtml(r.Location || '—')}</td>
-        <td class="mono">${rates || '<span style="color:var(--muted)">Pending quote</span>'}</td>
+        <td class="mono">${rates || '<span style="color:var(--muted)">Pending quote</span>'}${pgBadge}</td>
         <td>
           <span class="badge ${r.Driver_Included === 'Yes' ? 'green' : ''}">Driver: ${escapeHtml(r.Driver_Included || '?')}</span>
           <span class="badge ${r.Fuel_Included === 'Yes' ? 'green' : ''}">Diesel: ${escapeHtml(r.Fuel_Included || '?')}</span>

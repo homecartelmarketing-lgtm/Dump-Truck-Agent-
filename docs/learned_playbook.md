@@ -4,10 +4,11 @@ Single source of truth for live Facebook Group outreach and Messenger negotiatio
 To approve a staged improvement, move the bullet(s) from **Pending Human Review** into **Approved Rules** (or click Approve in the Local Dashboard).
 
 ### Approved Rules
-- Keep all outreach and negotiations polite, direct, and natural in Taglish or English; never send identical copy-paste text across Facebook groups.
-- Strictly verify actual box capacity is **18 CBM (18bm)** (10-wheeler or 12-wheeler) — never log smaller 4W/6W/6-12 CBM trucks as 18 CBM unless the operator explicitly confirms 18 CBM units are available.
-- Always ask for clear PHP rental rates (monthly, daily, per-trip, or per-CBM), whether driver and diesel are included (wet lease vs dry lease), available 18 CBM unit count, truck brand/wheeler, current garage location, and earliest mobilization date.
-- Never invent project site location, contract duration, or target budget details that are not present in `rental_spec.txt`.
-- Keep all initial communication inside Facebook (Group comment + Facebook Messenger); never auto-reply to personal or unrelated Facebook chats outside `dumptruck_shortlist.csv`.
+- Target **10-wheeler (10W) standard dump trucks ONLY — STRICTLY NOT WING TYPE** (reject wing van, wing-type, wingbody, closed van).
+- Minimum box capacity is **18 CBM (18bm) and ABOVE** (`>= 18 CBM`); **bigger than 18 CBM (20, 22, 24 CBM+) at PHP 15,000 or lower is TOP PRIORITY (Best Value)**. Reject `< 18 CBM` trucks.
+- **Target Price: PHP 15,000 pababa (`<= PHP 15,000`)**. If an operator quotes above PHP 15,000, keep them in the shortlist and politely negotiate once in Taglish to see if they can go PHP 15,000 or lower.
+- Keep all outreach and negotiations polite, direct, and natural in Taglish or English; rotate across the 4 templates in `inquiry_template.txt`.
+- Always confirm driver & diesel inclusions (wet vs dry lease), available unit count, truck brand/10W confirmation, garage location, and earliest mobilization date.
+- Keep all initial communication strictly inside Facebook (Group comment + Facebook Messenger); never auto-reply to personal or unrelated Facebook chats outside `dumptruck_shortlist.csv`.
 
 ### Pending Human Review

@@ -4,7 +4,7 @@
 1. **Check Health:** Run `bash ./run_agent.sh status` (or open `http://127.0.0.1:8789`).
 2. **Ensure Facebook Session Active:** If Chrome `:9227` is offline, run `bash ./run_agent.sh launch` and sign in to Facebook once. Run `bash ./run_agent.sh check-login` to confirm.
 3. **Discover All Groups:** Run `bash ./run_agent.sh discover-groups --max-queries 5 --scrolls 3` to populate `facebook_groups.csv` from Joined Groups + Facebook Group Search + `groups.txt`.
-4. **Harvest 18 CBM Rental Leads:** Run `bash ./run_agent.sh search --query "18 cbm dump truck for rent" --max-groups 5 --scrolls 3`. The agent scans both global Facebook Group posts and individual groups round-robin, screening strictly for **18 CBM ("18bm") dump trucks FOR RENT**.
+4. **Harvest >=18 CBM 10-Wheeler Rental Leads:** Run `bash ./run_agent.sh search --query "10 wheeler 18 cbm dump truck for rent" --max-groups 5 --scrolls 3`. The agent scans both global Facebook Group posts and individual groups round-robin, screening strictly for **10-wheeler standard dump trucks FOR RENT with capacity `>= 18 CBM` (bigger than 18 CBM at `<= ₱15,000` is top priority; strictly NO wing type / wing van)**.
 5. **Communicate (Comment + Messenger DM):**
    - Dry-run first: `bash ./run_agent.sh engage --mode both --limit 1`
    - Live send: `bash ./run_agent.sh engage --mode both --limit 2 --daily-cap 5 --delay 45 --send --yes`

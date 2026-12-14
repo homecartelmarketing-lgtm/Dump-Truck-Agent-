@@ -1,32 +1,31 @@
 # Editable Facebook Outreach Templates (Rotated Variants)
-# Keep multiple natural variants so Facebook never sees identical copy-paste spam.
-# Supported placeholders: {capacity}, {location_hint}, {group_name}
+# Target: 10-wheeler standard dump truck (NOT wing type), >= 18 CBM (bigger is better!), target <= PHP 15,000.
 
 [COMMENT_1]
-Hi po, interested po kami sa 18 CBM dump truck for rent. Pwede po malaman monthly/daily/per-trip rate, kung may kasamang driver & diesel, ilan ang available units, at saan po location ng garahe? Nag-PM na rin po kami sa Messenger. Salamat!
+Hi po, interested po kami sa 10-wheeler dump truck for rent (18 CBM pataas, standard dump truck hindi wing type). Target budget po namin ay ₱15,000 pababa — mas okay po kung mas malaki pa sa 18 CBM at ₱15k pababa. Pwede po malaman rate, driver/diesel inclusion, ilan units, at location? Nag-PM na rin po kami sa Messenger!
 
 [COMMENT_2]
-Hello po! Naghahanap po kami ng 18 CBM dump truck for rent. Available pa po ba units niyo? Pa-PM po ng rate (dry or wet lease), unit count, at current location. Message po namin kayo sa Messenger, salamat po!
+Hello po! Naghahanap po kami ng 10-wheeler standard dump truck for rent (hindi wing type), 18 CBM pataas (20–24 CBM mas okay kung mas mura, ₱15k pababa). Available pa po ba units niyo? Pa-PM po ng best rate, kung kasama driver/diesel, at garage location. Message po namin kayo sa Messenger!
 
 [COMMENT_3]
-Good day po! Inquire lang po sa 18 CBM dump truck rental niyo. Magkano po rate per month / per day / per trip, kasama na po ba driver at diesel, at ilan units ready to deploy? Nag-send po kami ng PM sa Messenger.
+Good day po! Inquire lang po sa 10-wheeler dump truck rental niyo (18 CBM and up, standard dump body lang po hindi wing type). Target price po namin ₱15,000 pababa — magkano po rate niyo, kasama po ba driver at diesel, at ilan units available? Nag-send na po kami ng PM sa Messenger.
 
 [COMMENT_4]
-Hi po, available pa po ba ang 18 CBM dump truck for rent? Pa-share po sana ng rental rate (with/without driver & fuel), kung ilang units available, at garage location. Nag-message na po kami sa Messenger, thank you!
+Hi po, available pa po ba ang 10-wheeler 18 CBM+ dump truck for rent (hindi wing type)? Target po namin ay ₱15,000 pababa (mas okay kung mas mataas pa sa 18 CBM). Pa-share po ng rate, inclusions (driver/fuel), unit count, at current location. Nag-message na po kami sa Messenger, salamat!
 
 [DM_1]
-Hi po! Nakita po namin yung post niyo sa Facebook group tungkol sa 18 CBM dump truck for rent. Pwede po bang makahingi ng quote para sa comparison ng boss namin?
-1. Rate po (monthly / daily / per trip / per CBM)
-2. Kasama na po ba driver at diesel (wet lease) or bare unit lang (dry lease)?
-3. Ilang 18 CBM units po ang available, anong brand/wheeler (10W/12W), at saan po location ng units?
-4. Earliest availability at payment/mobilization terms po.
+Hi po! Nakita po namin post niyo sa Facebook group tungkol sa dump truck for rent. Nagso-source po kami ng 10-wheeler standard dump truck (HINDI wing type), 18 CBM pataas — mas okay po kung mas malaki pa sa 18 CBM at nasa ₱15,000 pababa ang rate. Pwede po makahingi ng quote?
+1. Best rate po sa PHP (target budget namin ₱15,000 pababa)
+2. Confirmed 10-wheeler standard dump truck (hindi wing type) at exact CBM (18 CBM, 20 CBM, 22 CBM+?)
+3. Kasama na po ba driver at diesel (wet lease) or bare unit lang (dry lease)?
+4. Ilang units po available at saan po garage location?
 Salamat po!
 
 [DM_2]
-Hello po! Inquiring po tungkol sa 18 CBM dump truck for rent na nakita namin sa FB group. May we ask po for your updated rental rates (monthly, daily, or per trip), kung included na ang driver at fuel, ilang 18 CBM units ang ready to deploy, at saan po nakagarahe ang mga truck? Salamat po!
+Hello po! Inquiring po sa dump truck for rent na nakita namin sa FB group. Hanap po namin ay 10-wheeler standard dump truck (hindi wing type), minimum 18 CBM (mas okay kung mas mataas pa sa 18 CBM) at target rate na ₱15,000 pababa. Pwede po pa-share ng best PHP rate, kung kasama driver at fuel, ilan available units, at current location? Salamat po!
 
 [DM_3]
-Good day po! Nagso-source po kami ng 18 CBM dump trucks for rent. Available pa po ba yung units niyo? Pa-share po sana ng: (1) PHP rate (monthly / daily / per trip), (2) dry vs wet lease details (driver & diesel), (3) unit count & brand (10W/12W), at (4) current location & payment terms. Thank you po!
+Good day po! Naghahanap po kami ng 10-wheeler standard dump truck for rent (not wing type), 18 CBM pataas (mas okay kung 20–24 CBM at ₱15k pababa). Available pa po ba units niyo? Pa-send po sana ng: (1) PHP rate, (2) exact CBM & brand, (3) with/without driver & diesel, at (4) unit count & garage location. Thank you po!
 
 [DM_4]
-Hi po! Interested po kami mag-rent ng 18 CBM dump truck based sa post niyo sa Facebook group. Pwede po pa-send dito sa Messenger ng rate card o details — monthly/daily/per-trip rate, with or without driver & diesel, ilan available na 18 CBM units, at current location ng garahe? Salamat po!
+Hi po! Interested po kami mag-rent ng 10-wheeler standard dump truck (hindi wing type, 18 CBM and up — mas okay po kung mas malaki sa 18 CBM at ₱15,000 pababa). Pwede po pa-send dito sa Messenger ng best rate niyo, driver & diesel inclusions, ilan units ready to deploy, at garage location? Salamat po!

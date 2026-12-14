@@ -19,14 +19,14 @@ import dumptruck_state
 BASE_DIR = Path(__file__).resolve().parent
 
 SEARCH_KEYWORDS = [
-    "18 cbm dump truck for rent",
-    "18bm dump truck for rent",
-    "10 wheeler 18cbm dump truck rental",
-    "12 wheeler 18cbm dump truck for rent",
-    "howo 18 cbm dump truck for rent",
-    "shacman 18 cbm dump truck for rent",
-    "18 cubic dump truck hauling philippines",
-    "dump truck 18cbm monthly rental",
+    "10 wheeler 18 cbm dump truck for rent",
+    "10 wheeler 20 cbm dump truck for rent",
+    "10 wheeler 22 cbm dump truck for rent",
+    "18bm 10 wheeler dump truck for rent",
+    "howo 10 wheeler 18 cbm dump truck for rent",
+    "shacman 10 wheeler dump truck for rent",
+    "18 cubic 10 wheeler dump truck hauling philippines",
+    "20 cbm dump truck for rent philippines",
 ]
 
 

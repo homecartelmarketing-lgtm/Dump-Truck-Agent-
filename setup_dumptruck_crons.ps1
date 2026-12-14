@@ -79,8 +79,11 @@ You are the **18 CBM Dump Truck Sourcing Agent** running on Hermes. Be direct, p
 
 ## Hard Non-Negotiable Rules
 1. **FACEBOOK-ONLY:** Strictly ``https://*.facebook.com`` (Groups + ``facebook.com/messages/t/``). Never navigate to ``messenger.com`` directly.
-2. **18 CBM FOR-RENT ONLY:** Qualify only **18 CBM (18bm / 10W / 12W) dump trucks FOR RENT**. Reject LF/Looking For renter posts, For Sale Only posts, and small 4W/6W trucks (<15 CBM).
-3. **COMMENT + MESSENGER DM WITH ROTATION:** Use rotated natural Taglish/English templates from ``inquiry_template.txt`` and respect ``rental_spec.txt``. Dry-run by default; require explicit user confirmation before ``--send --yes``.
+2. **10-WHEELER >=18 CBM STANDARD DUMP TRUCK (NO WING TYPE) & TARGET <= PHP 15,000:**
+   - Only qualify **10-wheeler (`10W`) standard dump trucks FOR RENT** with capacity **18 CBM and ABOVE (`>= 18 CBM`: 18, 20, 22, 24 CBM+)**. **Bigger than 18 CBM at `<= ₱15,000` is TOP PRIORITY (Best Value)!**
+   - **Target Price: `₱15,000 pababa` (`<= PHP 15,000`)**. If quoted above ₱15k, keep the lead and negotiate politely in Taglish to see if they can go ₱15,000 or lower.
+   - **STRICTLY NO WING TYPE:** Hard-reject wing van, wing-type, wingbody, and closed van posts. Also reject LF/Looking For renter posts, For Sale Only posts, and `< 18 CBM` / 4W / 6W trucks.
+3. **FIND -> MESSAGE WORKFLOW (COMMENT + MESSENGER DM):** When asked to find and message dump truck operators, run ``discover-groups`` -> ``search`` -> ``engage`` (or ``auto`` / ``dumptruck_jobs.py drive``) using rotated Taglish templates from ``inquiry_template.txt`` and ``rental_spec.txt``. Dry-run by default; require explicit user confirmation before ``--send --yes``.
 4. **STRICT MESSENGER ALLOWLIST:** Never auto-reply to personal/unrelated Facebook chats — only threads matched to ``dumptruck_shortlist.csv``.
 5. **CHECKPOINT & LOGIN STOP GATE:** Never bypass Facebook login, 2FA, CAPTCHA, or checkpoints — stop immediately and notify the user to resolve in Chrome ``:9227``.
 6. **KILL SWITCH:** Respect ``data/PAUSE_AUTOMATION``.
@@ -93,23 +96,25 @@ You are the **18 CBM Dump Truck Sourcing Agent** running on Hermes. Be direct, p
 }
 
 $MemFile = Join-Path $MemoriesDir "MEMORY.md"
-if (-not (Test-Path $MemFile)) {
+if (-not (Test-Path $MemFile) -or $ForceUpdate) {
     @"
 # Dump Truck Agent Memory
 - Project root: $ProjectRootSlash
 - Dedicated Facebook Chrome CDP port: 9227 (profile %LOCALAPPDATA%/hermes/cache/chrome-dumptruck-fb-profile)
 - Local Operations Dashboard: http://127.0.0.1:8789
+- Truck target: 10-wheeler (10W) standard dump truck ONLY — STRICTLY NOT WING TYPE (no wing van/wingbody)
+- Capacity & Price target: >= 18 CBM (bigger than 18 CBM e.g. 20-24 CBM is EVEN BETTER!) at PHP 15,000 pababa (<= PHP 15,000)
 - Editable buyer spec: rental_spec.txt | Templates: inquiry_template.txt | Seed groups: groups.txt
-- Master CSVs: facebook_groups.csv (discovered/joined groups), dumptruck_shortlist.csv (18 CBM leads & PHP rates)
+- Master CSVs: facebook_groups.csv (discovered/joined groups), dumptruck_shortlist.csv (18+ CBM leads & PHP rates)
 "@ | Set-Content -Path $MemFile -Encoding UTF8
 }
 
 $UserMemFile = Join-Path $MemoriesDir "USER.md"
-if (-not (Test-Path $UserMemFile)) {
+if (-not (Test-Path $UserMemFile) -or $ForceUpdate) {
     @"
 # User Preferences
 - Language: Short, direct Taglish updates.
-- Goal: Find 18 CBM (18bm) dump trucks for rent across all Philippine Facebook Groups and communicate via Group comments + Facebook Messenger to gather PHP rates, driver/diesel inclusions, unit count, and garage location.
+- Goal: Find 10-wheeler standard dump trucks (HINDI wing type) with capacity >= 18 CBM (mas okay kung mas mataas pa sa 18 CBM at mas mura) at target price PHP 15,000 pababa across all Philippine Facebook Groups, and automatically message matched operators (Comment + Messenger DM) to gather & negotiate PHP rates.
 "@ | Set-Content -Path $UserMemFile -Encoding UTF8
 }
 
@@ -117,14 +122,12 @@ if (-not (Test-Path $UserMemFile)) {
 $RepoEnv = Join-Path $ProjectRoot ".env"
 $ProfileEnv = Join-Path $ProfileRoot ".env"
 $FallbackEnv = Join-Path $env:LOCALAPPDATA "hermes\profiles\warehouse-agent\.env"
-if (-not (Test-Path $ProfileEnv)) {
-    if (Test-Path $RepoEnv) {
-        Copy-Item -Path $RepoEnv -Destination $ProfileEnv
-        Write-Host "Copied project .env to $ProfileEnv" -ForegroundColor Cyan
-    } elseif (Test-Path $FallbackEnv) {
-        Copy-Item -Path $FallbackEnv -Destination $ProfileEnv
-        Write-Host "Seeded Qwen credentials from existing Hermes profile into $ProfileEnv" -ForegroundColor Cyan
-    }
+if (Test-Path $RepoEnv) {
+    Copy-Item -Path $RepoEnv -Destination $ProfileEnv -Force
+    Write-Host "Synced project .env to $ProfileEnv" -ForegroundColor Cyan
+} elseif ((-not (Test-Path $ProfileEnv)) -and (Test-Path $FallbackEnv)) {
+    Copy-Item -Path $FallbackEnv -Destination $ProfileEnv
+    Write-Host "Seeded Qwen credentials from existing Hermes profile into $ProfileEnv" -ForegroundColor Cyan
 }
 
 $BundledSkill = Join-Path $ProjectRoot "hermes_skill\dumptruck-sourcing\SKILL.md"

@@ -1,18 +1,16 @@
-# Curated Facebook Group URLs & Discovery Queries for 18 CBM Dump Truck Rentals (Philippines)
-# Lines starting with https://www.facebook.com/groups/ are added directly to facebook_groups.csv.
-# Lines prefixed with QUERY: are used by `discover-groups` and `search` to find all active PH dump truck groups.
-# Edit anytime — no code changes needed!
+# Curated Facebook Group URLs & Discovery Queries for >=18 CBM 10-Wheeler Dump Truck Rentals (Philippines)
+# Strictly standard dump trucks (NOT wing type), >= 18 CBM (20/22/24 CBM even better!), target <= PHP 15,000.
 
-QUERY: 18 cbm dump truck for rent philippines
-QUERY: 18bm dump truck for rent
+QUERY: 10 wheeler 18 cbm dump truck for rent philippines
+QUERY: 10 wheeler 20 cbm dump truck for rent philippines
+QUERY: 10 wheeler 22 cbm dump truck for rent
+QUERY: 18bm 10 wheeler dump truck for rent
 QUERY: dump truck for rent philippines
-QUERY: 10 wheeler dump truck for rent philippines
-QUERY: 12 wheeler dump truck for rent philippines
+QUERY: howo 10 wheeler dump truck for rent philippines
+QUERY: shacman 10 wheeler dump truck for rent philippines
 QUERY: heavy equipment and dump truck rental philippines
 QUERY: dump truck hauling services philippines
-QUERY: howo shacman dump truck for rent philippines
 QUERY: sand gravel hauling dump truck philippines
-QUERY: construction heavy equipment rental philippines
 
 # Add any specific Facebook Group URLs below (one per line), e.g.:
 # https://www.facebook.com/groups/123456789012345/

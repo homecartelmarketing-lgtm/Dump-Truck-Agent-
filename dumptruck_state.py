@@ -20,6 +20,7 @@ def _default_state() -> dict[str, Any]:
         "reply_counts_by_day": {},
         "engage_counts_by_day": {},
         "followup_sent": {},
+        "negotiate_sent": {},
         "thread_to_lead": {},
         "claimed_posts": {},
         "needs_human": [],

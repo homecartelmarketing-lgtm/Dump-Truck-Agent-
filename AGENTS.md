@@ -2,13 +2,14 @@
 
 When the user asks you to **find 18 CBM ("18bm") dump trucks for rent across Facebook Groups**, **discover dump truck Facebook groups**, **comment on matching group posts & send Facebook Messenger DMs**, **check Facebook Messenger replies / extract PHP rates**, or **report the shortlist**, execute the exact commands below from the `Dump Truck Agent` project root directory. Do NOT invent new scripts or guess Facebook selectors.
 
-## NON-NEGOTIABLE SAFETY RULES
+## NON-NEGOTIABLE SAFETY & SOURCING RULES
 1. **FACEBOOK-ONLY MESSAGING:** Strictly `https://*.facebook.com` only (Facebook Groups + `https://www.facebook.com/messages/t/`). NEVER navigate to `messenger.com` directly, and NEVER send external/WhatsApp/Telegram links.
-2. **STRICT 18 CBM FOR-RENT FILTER:** Only qualify posts offering **18 CBM (18bm / 10W / 12W) dump trucks FOR RENT**. Reject "LF / Looking For" renter posts, "For Sale Only" posts, small 4W/6W trucks (<15 CBM), driver job ads, and spare parts.
-3. **STRICT MESSENGER ALLOWLIST:** `inbox` ONLY auto-replies to threads matched to `dumptruck_shortlist.csv`. NEVER message or auto-reply to personal/family/unrelated Facebook chats.
-4. **WORKSPACE & BROWSER FENCE:** Operate ONLY inside `C:/Users/User/Desktop/Dump Truck Agent`, Hermes profile `dump-truck-agent`, and Chrome CDP port **`9227`** (Dashboard `:8789`). NEVER touch `Warehouse Agent` (`:9225`, `:8787`) or `FreightAgent` (`:9223`, `:8000`).
-5. **CHECKPOINT / LOGIN STOP GATE:** Never bypass Facebook login walls, 2FA, CAPTCHAs, or checkpoints — stop immediately and instruct the user to resolve them manually in Chrome `:9227`.
-6. **KILL SWITCH:** If `data/PAUSE_AUTOMATION` exists, do NOT run live `--send` commands unless the user explicitly asks to resume/remove the pause file first.
+2. **STRICT TRUCK & TARGET PRICE FILTER:** Only qualify **10-wheeler (`10W`) standard dump trucks FOR RENT** with capacity **18 CBM and ABOVE (`>= 18 CBM` — 18bm, 20cbm, 22cbm, 24cbm+)**. **Bigger than 18 CBM at `<= ₱15,000` is TOP PRIORITY (Best Value)!** **TARGET PRICE: `₱15,000 pababa` (`<= PHP 15,000`)** — if an operator quotes above ₱15k, keep them in CSV and politely negotiate down once toward `<= ₱15,000`. **STRICTLY NO WING TYPE** (hard-reject wing van, wing-type, wingbody, closed van). Also reject "LF / Looking For" renter posts, "For Sale Only", `< 18 CBM` / 4W / 6W trucks, driver job ads, and spare parts.
+3. **FIND -> MESSAGE WORKFLOW:** Once matching `>= 18 CBM` 10W standard dump trucks are found (`discover-groups` -> `search`), run `engage` (or one-step `auto` / `dumptruck_jobs.py drive`) to comment on the group post + send Facebook Messenger DM, then `inbox` to track replies and negotiate toward `<= ₱15,000`.
+4. **STRICT MESSENGER ALLOWLIST:** `inbox` ONLY auto-replies to threads matched to `dumptruck_shortlist.csv`. NEVER message or auto-reply to personal/family/unrelated Facebook chats.
+5. **WORKSPACE & BROWSER FENCE:** Operate ONLY inside `C:/Users/User/Desktop/Dump Truck Agent`, Hermes profile `dump-truck-agent`, and Chrome CDP port **`9227`** (Dashboard `:8789`). NEVER touch `Warehouse Agent` (`:9225`, `:8787`) or `FreightAgent` (`:9223`, `:8000`).
+6. **CHECKPOINT / LOGIN STOP GATE:** Never bypass Facebook login walls, 2FA, CAPTCHAs, or checkpoints — stop immediately and instruct the user to resolve them manually in Chrome `:9227`.
+7. **KILL SWITCH:** If `data/PAUSE_AUTOMATION` exists, do NOT run live `--send` commands unless the user explicitly asks to resume/remove the pause file first.
 
 ## EXACT COMMANDS (Use `bash ./run_agent.sh` in Hermes git-bash)
 

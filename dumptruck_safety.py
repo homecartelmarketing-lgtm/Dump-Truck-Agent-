@@ -52,11 +52,16 @@ _LOGIN_TEXT_CUES = (
 )
 
 _CBM_18_RE = re.compile(
-    r"\b(?:18\s*(?:cbm|bm|cu\.?\s*m|cubic(?:\s*meters?)?|m3)|18\s*[-–to]+\s*2[02]\s*(?:cbm|bm))\b",
+    r"\b(?:(?:1[89]|2[0-9]|3[0-5])\s*(?:cbm|bm|cu\.?\s*m|cubic(?:\s*meters?)?|m3)|"
+    r"(?:1[89]|2[0-4])\s*[-–to]+\s*(?:2[0-9]|3[0-5])\s*(?:cbm|bm))\b",
     re.I,
 )
 _SMALL_CBM_RE = re.compile(
-    r"\b(?:[2-9]|1[0-5])\s*(?:cbm|bm|cu\.?\s*m|cubic)\b|\b(?:mini\s*dump|elf\s*dump|4\s*-?\s*wheeler|6\s*-?\s*wheeler|forward\s*dump)\b",
+    r"\b(?:[2-9]|1[0-7])\s*(?:cbm|bm|cu\.?\s*m|cubic)\b|\b(?:mini\s*dump|elf\s*dump|4\s*-?\s*wheeler|6\s*-?\s*wheeler|forward\s*dump)\b",
+    re.I,
+)
+_WING_TYPE_RE = re.compile(
+    r"\b(?:wing\s*van|wingvan|wing[\-\s]?type|wingtype|wing[\-\s]?body|wingbody|gull[\-\s]?wing|side[\-\s]?opening\s*wing|closed\s*van|aluminum\s*van)\b",
     re.I,
 )
 _DUMP_TRUCK_RE = re.compile(
@@ -223,17 +228,25 @@ def is_automation_paused(base_dir: Path = BASE_DIR, state: dict[str, Any] | None
     return False, ""
 
 
+def is_wing_type_text(text: str) -> bool:
+    """True if text describes a wing van / wing-type / closed van truck (strictly excluded)."""
+    return bool(_WING_TYPE_RE.search(text or ""))
+
+
 def heuristic_screen_post(text: str, group_name: str = "") -> tuple[bool | None, str]:
-    """Deterministic pre-screen for Facebook Group posts offering 18 CBM dump trucks FOR RENT.
+    """Deterministic pre-screen for Facebook Group posts offering >=18 CBM 10W standard dump trucks FOR RENT.
 
     Returns:
-      (True, reason)  -> strong 18 CBM dump truck rental offer
-      (False, reason) -> clear reject (LF/looking for, for sale only, small truck only, job/parts)
+      (True, reason)  -> strong >=18 CBM standard dump truck rental offer (not wing type)
+      (False, reason) -> clear reject (wing type/van, <18 CBM, LF/looking for, for sale only, job/parts)
       (None, reason)  -> plausible dump truck rental without explicit CBM; send to LLM
     """
     body = (text or "").strip()
     if not body or len(body) < 12:
         return False, "empty or too-short post"
+
+    if is_wing_type_text(body):
+        return False, "wing-type / closed van excluded (standard dump truck only)"
 
     if _NON_RENTAL_NOISE_RE.search(body):
         return False, "non-rental noise (hiring/parts/toy)"
@@ -244,7 +257,7 @@ def heuristic_screen_post(text: str, group_name: str = "") -> tuple[bool | None,
     if _LOOKING_FOR_RE.search(body):
         return False, "looking for / renter post (not offering trucks)"
 
-    has_18 = bool(_CBM_18_RE.search(body))
+    has_18_plus = bool(_CBM_18_RE.search(body))
     has_small = bool(_SMALL_CBM_RE.search(body))
     has_non_dump = bool(_NON_DUMP_EQUIPMENT_RE.search(body))
     has_truck = bool(_DUMP_TRUCK_RE.search(body)) or ("dump truck" in (group_name or "").lower())
@@ -257,22 +270,22 @@ def heuristic_screen_post(text: str, group_name: str = "") -> tuple[bool | None,
     if has_sale and not has_rent:
         return False, "for sale only (no rental offer)"
 
-    if has_small and not has_18:
-        return False, "small truck capacity only (not 18 CBM)"
+    if has_small and not has_18_plus:
+        return False, "small truck capacity (<18 CBM excluded)"
 
-    if has_18 and has_rent and has_truck:
-        return True, "explicit 18 CBM dump truck for rent"
+    if has_18_plus and has_rent and has_truck:
+        return True, "explicit >=18 CBM dump truck for rent"
 
-    if has_18 and has_rent:
-        return None, "18 CBM rental offer without explicit dump truck keyword — check via LLM"
+    if has_18_plus and has_rent:
+        return None, ">=18 CBM rental offer without explicit dump truck keyword — check via LLM"
 
     if has_truck and has_rent:
-        return None, "dump truck for rent without explicit 18 CBM — verify via LLM or inquiry"
+        return None, "dump truck for rent without explicit >=18 CBM — verify via LLM or inquiry"
 
-    if has_18 and has_truck and not has_sale:
-        return None, "18 CBM dump truck mention without explicit rental keyword — check via LLM"
+    if has_18_plus and has_truck and not has_sale:
+        return None, ">=18 CBM dump truck mention without explicit rental keyword — check via LLM"
 
-    return False, "not an 18 CBM dump truck rental offer"
+    return False, "not a >=18 CBM dump truck rental offer"
 
 
 def validate_outbound_reply(text: str, *, max_chars: int = MAX_REPLY_CHARS) -> tuple[bool, str]:

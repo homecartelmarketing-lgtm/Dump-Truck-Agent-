@@ -222,6 +222,11 @@ def build_dashboard_state(
     lock_owner = dumptruck_lock.current_lock_owner(base_dir / "data" / "facebook_9227.lock")
     groups = dumptruck_agent.load_groups_csv(base_dir / "facebook_groups.csv")
     leads = dumptruck_agent.load_leads_csv(base_dir / "dumptruck_shortlist.csv")
+    enriched_leads = []
+    for r in leads:
+        item = dict(r)
+        item["price_grade"] = dumptruck_agent.grade_rental_lead(r)
+        enriched_leads.append(item)
     playbook = _parse_playbook_sections(base_dir / "docs" / "learned_playbook.md")
     logs = _read_log_tail(base_dir / "data" / "dumptruck_live.log", max_lines=80)
     hermes_ok, hb_age, jobs = _read_hermes_jobs(profile_dir)
@@ -261,9 +266,9 @@ def build_dashboard_state(
         "groups_total": len(groups),
         "groups_active": sum(1 for g in groups if (g.get("Status") or "Active").lower() == "active"),
         "groups": groups,
-        "leads_total": len(leads),
+        "leads_total": len(enriched_leads),
         "lead_counts": counts,
-        "leads": leads,
+        "leads": enriched_leads,
         "needs_human": list(reversed(state.get("needs_human") or []))[:30],
         "transcripts": list(reversed(state.get("transcripts") or []))[:20],
         "playbook": playbook,

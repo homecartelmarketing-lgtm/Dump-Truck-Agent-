@@ -105,13 +105,16 @@ LEAD_FIELDS = [
     "Notes",
 ]
 
+TARGET_PRICE_PHP = 15000
+MIN_CAPACITY_CBM = 18
+
 DEFAULT_SEARCH_QUERIES = [
-    "18 cbm dump truck for rent",
-    "18bm dump truck for rent",
-    "10 wheeler 18cbm dump truck rental",
-    "12 wheeler 18cbm dump truck for rent",
-    "howo 18 cbm dump truck for rent",
-    "shacman 18 cbm dump truck rental",
+    "10 wheeler 18 cbm dump truck for rent",
+    "10 wheeler 20 cbm dump truck for rent",
+    "10 wheeler 22 cbm dump truck for rent",
+    "18bm 10 wheeler dump truck for rent",
+    "howo 10 wheeler 18 cbm dump truck for rent",
+    "shacman 10 wheeler dump truck for rent",
 ]
 
 
@@ -615,6 +618,74 @@ def apply_extracted_quote(row: dict[str, str], quote: dict[str, str]) -> bool:
         row["Outreach_Status"] = "Quoted"
         changed = True
     return changed
+
+
+def grade_rental_lead(row: dict[str, Any], target_php: int = TARGET_PRICE_PHP) -> dict[str, Any]:
+    """Grade a 10W >=18 CBM dump truck rental lead against the <= PHP 15,000 target price.
+
+    Priority tiers:
+      - tier1_best: capacity > 18 CBM AND effective rate <= PHP 15,000 (bigger capacity + cheaper = best value!)
+      - on_target:  capacity >= 18 CBM AND effective rate <= PHP 15,000
+      - negotiate:  effective rate > PHP 15,000 (keep lead & negotiate down toward <= PHP 15,000)
+      - pending:    no PHP rate captured yet
+    """
+    cap_raw = str(row.get("Truck_Capacity_CBM") or "")
+    m_cap = re.search(r"\d+", cap_raw)
+    cbm = int(m_cap.group(0)) if m_cap else 0
+
+    rate_val: int | None = None
+    compare_val: int | None = None
+    rate_unit = ""
+    for col, unit in (
+        ("Rate_PHP_Per_Day", "day"),
+        ("Rate_PHP_Per_Trip", "trip"),
+        ("Rate_PHP_Per_Month", "month"),
+    ):
+        raw = re.sub(r"[^0-9]", "", str(row.get(col) or ""))
+        if raw:
+            rate_val = int(raw)
+            rate_unit = unit
+            # Monthly rentals in PH (~26 workdays/mo) convert to daily equivalent for the <=15k/day check
+            compare_val = int(round(rate_val / 26)) if (unit == "month" and rate_val > target_php) else rate_val
+            break
+
+    if rate_val is None or compare_val is None:
+        return {
+            "tier": "pending",
+            "within_budget": False,
+            "effective_rate_php": None,
+            "rate_unit": "",
+            "capacity_cbm": cbm,
+            "label": "Pending quote",
+        }
+
+    within = compare_val <= target_php
+    if within and cbm > MIN_CAPACITY_CBM:
+        return {
+            "tier": "tier1_best",
+            "within_budget": True,
+            "effective_rate_php": rate_val,
+            "rate_unit": rate_unit,
+            "capacity_cbm": cbm,
+            "label": f"Best Value ({cbm} CBM <= ₱15k)",
+        }
+    if within:
+        return {
+            "tier": "on_target",
+            "within_budget": True,
+            "effective_rate_php": rate_val,
+            "rate_unit": rate_unit,
+            "capacity_cbm": cbm,
+            "label": "On Target (<= ₱15k)",
+        }
+    return {
+        "tier": "negotiate",
+        "within_budget": False,
+        "effective_rate_php": rate_val,
+        "rate_unit": rate_unit,
+        "capacity_cbm": cbm,
+        "label": "Above ₱15k — Negotiate",
+    }
 
 
 def missing_quote_fields(row: dict[str, str]) -> list[str]:
@@ -1444,7 +1515,12 @@ def evaluate_inbox_thread(
         return out
 
     missing = missing_quote_fields(lead)
-    if not missing:
+    grade = grade_rental_lead(lead)
+    need_negotiate = (
+        grade["tier"] == "negotiate"
+        and not bool((state.get("negotiate_sent") or {}).get(thread_id))
+    )
+    if not missing and not need_negotiate:
         return out
 
     if dumptruck_state.daily_reply_count(state, thread_id, today) >= max_daily_replies:
@@ -1454,6 +1530,7 @@ def evaluate_inbox_thread(
         lead,
         real_msgs[-8:],
         missing,
+        negotiate_price=need_negotiate,
         backend=backend,
         use_llm=use_llm,
     )
@@ -1466,6 +1543,7 @@ def evaluate_inbox_thread(
         if ok_v:
             out["should_reply"] = True
             out["reply_text"] = reply_text
+            out["negotiated_price"] = need_negotiate
     return out
 
 
@@ -1680,6 +1758,8 @@ async def run_inbox(args: argparse.Namespace) -> dict[str, Any]:
                             break
                         if ok_s:
                             dumptruck_state.record_reply_sent(state, tid, today)
+                            if ev.get("negotiated_price"):
+                                state.setdefault("negotiate_sent", {})[tid] = today
                             lead["Outreach_Status"] = (
                                 lead.get("Outreach_Status") if lead.get("Outreach_Status") == "Quoted" else "Replied"
                             )
