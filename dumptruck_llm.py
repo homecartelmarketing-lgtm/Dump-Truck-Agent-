@@ -1,0 +1,657 @@
+"""Dual-backend LLM client, PHP rental quote parser, and Taglish drafter for Dump Truck Agent."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from dumptruck_safety import (
+    heuristic_screen_post,
+    load_approved_rules,
+    validate_outbound_comment,
+    validate_outbound_reply,
+)
+
+BASE_DIR = Path(__file__).resolve().parent
+DEFAULT_SPEC_FILE = BASE_DIR / "rental_spec.txt"
+DEFAULT_TEMPLATE_FILE = BASE_DIR / "inquiry_template.txt"
+DEFAULT_QWEN_MODEL = os.environ.get("DUMPTRUCK_QWEN_MODEL", "qwen3.8-flash")
+DEFAULT_QWEN_BASE_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+DEFAULT_AGY_MODEL = os.environ.get("DUMPTRUCK_AGY_MODEL", "gemini-4-hydrogen-high")
+
+_FALLBACK_COMMENTS = [
+    "Hi po, interested po kami sa 18 CBM dump truck for rent. Pwede po malaman monthly/daily/per-trip rate, kung may driver at diesel, ilan available units, at location? Nag-PM na rin po kami sa Messenger.",
+    "Hello po! Available pa po ba yung 18 CBM dump truck for rent? Pa-share po ng rate (dry/wet lease), unit count, at garage location. Nag-message po kami sa Messenger, salamat!",
+]
+_FALLBACK_DMS = [
+    "Hi po! Nakita po namin post niyo sa FB group tungkol sa 18 CBM dump truck for rent. Pwede po makahingi ng rate (monthly/daily/per trip), kung kasama driver & diesel, ilan available units, at location ng garahe? Salamat po!",
+    "Hello po! Inquiring po sa 18 CBM dump truck rental niyo. Magkano po rate (dry vs wet lease), ilang units available, anong brand/wheeler (10W/12W), at saan po nakagarahe? Thank you po!",
+]
+
+
+def _parse_dotenv(path: Path) -> dict[str, str]:
+    vals: dict[str, str] = {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return vals
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        k, _, v = line.partition("=")
+        k, v = k.strip(), v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+            v = v[1:-1]
+        if k:
+            vals[k] = v
+    return vals
+
+
+def _default_hermes_env_candidates() -> list[Path]:
+    candidates: list[Path] = [BASE_DIR / ".env"]
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        if local_app:
+            root = Path(local_app) / "hermes"
+            candidates.append(root / "profiles" / "dump-truck-agent" / ".env")
+            candidates.append(root / "profiles" / "warehouse-agent" / ".env")
+            candidates.append(root / ".env")
+    else:
+        candidates.append(Path.home() / ".hermes" / "profiles" / "dump-truck-agent" / ".env")
+        candidates.append(Path.home() / ".hermes" / ".env")
+    return candidates
+
+
+def load_qwen_credentials(env_path: Path | None = None) -> tuple[str, str]:
+    """Load `(api_key, base_url)` from process env, project `.env`, or Hermes profiles."""
+    file_vals: dict[str, str] = {}
+    paths = [Path(env_path)] if env_path else _default_hermes_env_candidates()
+    for p in paths:
+        if p.exists():
+            for k, v in _parse_dotenv(p).items():
+                if v:
+                    file_vals.setdefault(k, v)
+
+    api_key = (
+        os.environ.get("ALIBABA_TOKEN_PLAN_API_KEY")
+        or os.environ.get("DASHSCOPE_API_KEY")
+        or file_vals.get("ALIBABA_TOKEN_PLAN_API_KEY")
+        or file_vals.get("DASHSCOPE_API_KEY")
+        or ""
+    ).strip()
+
+    base_url = (
+        os.environ.get("ALIBABA_TOKEN_PLAN_BASE_URL")
+        or os.environ.get("DASHSCOPE_BASE_URL")
+        or file_vals.get("ALIBABA_TOKEN_PLAN_BASE_URL")
+        or file_vals.get("DASHSCOPE_BASE_URL")
+        or DEFAULT_QWEN_BASE_URL
+    ).strip().rstrip("/")
+
+    return api_key, base_url
+
+
+def resolve_agy_exe() -> str:
+    override = os.environ.get("AGY_EXE") or os.environ.get("ANTIGRAVITY_COMMAND")
+    if override and Path(override).exists():
+        return override
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        cand = Path(local_app) / "agy" / "bin" / "agy.EXE" if local_app else None
+        if cand and cand.exists():
+            return str(cand)
+    return shutil.which("agy") or shutil.which("agy.EXE") or "agy"
+
+
+def call_qwen_text(
+    prompt: str,
+    *,
+    system: str = "",
+    model: str | None = None,
+    timeout: int = 90,
+    env_path: Path | None = None,
+) -> str:
+    api_key, base_url = load_qwen_credentials(env_path)
+    if not api_key:
+        raise RuntimeError("Missing Qwen API key (ALIBABA_TOKEN_PLAN_API_KEY / DASHSCOPE_API_KEY).")
+    messages: list[dict[str, str]] = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": prompt})
+
+    body = json.dumps(
+        {
+            "model": model or DEFAULT_QWEN_MODEL,
+            "messages": messages,
+            "temperature": 0.2,
+            "enable_thinking": False,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base_url}/chat/completions",
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")[:400]
+        raise RuntimeError(f"Qwen HTTP {exc.code}: {err_body}") from exc
+
+    choices = payload.get("choices") or []
+    if not choices:
+        raise RuntimeError("Qwen returned empty choices.")
+    return str((choices[0].get("message") or {}).get("content") or "").strip()
+
+
+def call_agy_text(prompt: str, *, system: str = "", model: str | None = None, timeout: int = 120) -> str:
+    full_prompt = f"{system}\n\n{prompt}".strip() if system else prompt
+    exe = resolve_agy_exe()
+    with tempfile.TemporaryDirectory(prefix="dumptruck_agy_") as tmpdir:
+        proc = subprocess.run(
+            [
+                exe,
+                "--disable-slash-commands",
+                "--model",
+                model or DEFAULT_AGY_MODEL,
+                "--output-format",
+                "json",
+                full_prompt,
+            ],
+            cwd=tmpdir,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    if proc.returncode != 0:
+        raise RuntimeError(f"agy.EXE exit {proc.returncode}: {(proc.stderr or proc.stdout)[:300]}")
+    raw = (proc.stdout or "").strip()
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            return str(parsed.get("result") or parsed.get("text") or parsed.get("content") or raw).strip()
+    except Exception:
+        pass
+    return raw
+
+
+def call_llm_text(
+    prompt: str,
+    *,
+    system: str = "",
+    backend: str = "qwen",
+    model: str | None = None,
+    timeout: int = 90,
+    env_path: Path | None = None,
+) -> str:
+    chosen = (backend or "qwen").lower().strip()
+    if chosen == "agy":
+        return call_agy_text(prompt, system=system, model=model, timeout=timeout)
+    try:
+        return call_qwen_text(prompt, system=system, model=model, timeout=timeout, env_path=env_path)
+    except Exception as qwen_exc:
+        if chosen == "auto":
+            try:
+                return call_agy_text(prompt, system=system, timeout=timeout)
+            except Exception:
+                raise qwen_exc
+        raise
+
+
+def _parse_json_object(raw: str) -> dict[str, Any]:
+    text = (raw or "").strip()
+    if not text:
+        return {}
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.I)
+        text = re.sub(r"\s*```$", "", text)
+    try:
+        obj = json.loads(text)
+        return obj if isinstance(obj, dict) else {}
+    except Exception:
+        m = re.search(r"\{.*\}", text, flags=re.S)
+        if m:
+            try:
+                obj = json.loads(m.group(0))
+                return obj if isinstance(obj, dict) else {}
+            except Exception:
+                pass
+    return {}
+
+
+def load_rental_spec(spec_path: Path | None = None) -> str:
+    p = Path(spec_path) if spec_path else DEFAULT_SPEC_FILE
+    if not p.exists():
+        return "REQUIRED_TRUCK: 18 CBM (18bm) Dump Truck for rent (10W/12W) in the Philippines."
+    return p.read_text(encoding="utf-8", errors="replace").strip()
+
+
+def load_inquiry_templates(template_path: Path | None = None) -> dict[str, list[str]]:
+    p = Path(template_path) if template_path else DEFAULT_TEMPLATE_FILE
+    comments: list[str] = []
+    dms: list[str] = []
+    if p.exists():
+        current_kind = ""
+        buf: list[str] = []
+
+        def _flush():
+            nonlocal buf
+            txt = "\n".join(buf).strip()
+            if txt:
+                if current_kind == "comment":
+                    comments.append(txt)
+                elif current_kind == "dm":
+                    dms.append(txt)
+            buf = []
+
+        for raw_line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            stripped = raw_line.strip()
+            if stripped.startswith("#"):
+                continue
+            m = re.match(r"^\[(COMMENT|DM)_\d+\]$", stripped, re.I)
+            if m:
+                _flush()
+                current_kind = m.group(1).lower()
+                continue
+            if current_kind:
+                buf.append(raw_line)
+        _flush()
+
+    return {
+        "comment": comments or list(_FALLBACK_COMMENTS),
+        "dm": dms or list(_FALLBACK_DMS),
+    }
+
+
+def pick_rotated_template(
+    kind: str,
+    index: int,
+    template_path: Path | None = None,
+    context: dict[str, str] | None = None,
+) -> str:
+    tpls = load_inquiry_templates(template_path)
+    bucket = tpls.get(kind.lower(), _FALLBACK_DMS)
+    raw = bucket[int(index) % len(bucket)]
+    ctx = {"capacity": "18 CBM", "location_hint": "", "group_name": ""}
+    if context:
+        ctx.update({k: str(v or "") for k, v in context.items()})
+    try:
+        return raw.format(**ctx).strip()
+    except Exception:
+        return raw.strip()
+
+
+def _parse_php_number(num_str: str, has_k: bool) -> str:
+    clean = re.sub(r"[^0-9.]", "", num_str or "")
+    if not clean:
+        return ""
+    try:
+        val = float(clean)
+    except ValueError:
+        return ""
+    if has_k:
+        val *= 1000.0
+    if val <= 0:
+        return ""
+    return str(int(round(val)))
+
+
+def extract_quote_regex(text: str) -> dict[str, str]:
+    """Deterministically extract PHP rental rates, capacity, inclusions, unit count, and phone."""
+    raw = text or ""
+    low = raw.lower()
+    out = {
+        "Truck_Capacity_CBM": "",
+        "Truck_Type": "",
+        "Unit_Count": "",
+        "Rate_PHP_Per_Month": "",
+        "Rate_PHP_Per_Day": "",
+        "Rate_PHP_Per_Trip": "",
+        "Rate_PHP_Per_CBM": "",
+        "Driver_Included": "",
+        "Fuel_Included": "",
+        "Phone_Number": "",
+    }
+
+    # Capacity (e.g. 18 cbm / 18bm / 18 cubic / 18-20cbm)
+    m_cap = re.search(r"\b(\d{1,2}(?:\s*[-–]\s*\d{1,2})?)\s*(?:cbm|bm|cu\.?\s*m|cubic(?:\s*meters?)?|m3)\b", low)
+    if m_cap:
+        out["Truck_Capacity_CBM"] = m_cap.group(1).replace(" ", "")
+
+    # Brand + wheeler
+    brand_m = re.search(r"\b(howo|shacman|sinotruk|faw|isuzu(?:\s+giga)?|hino|fuso|sino|dongfeng|jac)\b", low)
+    wheel_m = re.search(r"\b(10\s*-?\s*wheeler|12\s*-?\s*wheeler|10w|12w)\b", low)
+    parts = []
+    if brand_m:
+        parts.append(brand_m.group(1).upper() if len(brand_m.group(1)) <= 4 else brand_m.group(1).title())
+    if wheel_m:
+        w = wheel_m.group(1).upper().replace(" ", "").replace("-", "")
+        w = "10W" if "10" in w else "12W"
+        parts.append(w)
+    if parts:
+        out["Truck_Type"] = " ".join(parts)
+
+    # Unit count (e.g., "6 units", "4 units available", "5 dump trucks")
+    m_units = re.search(r"\b(\d{1,3})\s*(?:units?|trucks?|dump\s*trucks?)\b", low)
+    if m_units:
+        n = int(m_units.group(1))
+        if 1 <= n <= 200:
+            out["Unit_Count"] = str(n)
+
+    # Monthly rate (e.g., 180k/month, P185,000 per month, ₱200,000 monthly)
+    m_mo = re.search(
+        r"(?:php|₱|p)?\s*(\d{2,3}(?:,\d{3})+|\d{2,3}(?:\.\d+)?)\s*(k)?\s*(?:/|\s*per\s*|\s+)(?:mo(?:nth)?|monthly)\b",
+        low,
+    )
+    if m_mo:
+        val = _parse_php_number(m_mo.group(1), bool(m_mo.group(2)))
+        if val and int(val) >= 30000:
+            out["Rate_PHP_Per_Month"] = val
+
+    # Daily rate (e.g., P8,500/day, 9k/day, 10000 per day)
+    m_day = re.search(
+        r"(?:php|₱|p)?\s*(\d{1,2}(?:,\d{3})+|\d{1,5}(?:\.\d+)?)\s*(k)?\s*(?:/|\s*per\s*|\s+)(?:day|daily|araw)\b",
+        low,
+    )
+    if m_day:
+        val = _parse_php_number(m_day.group(1), bool(m_day.group(2)))
+        if val and 1500 <= int(val) <= 50000:
+            out["Rate_PHP_Per_Day"] = val
+
+    # Per-trip rate (e.g., ₱3,200 per trip, 3500/trip, 4k/load)
+    m_trip = re.search(
+        r"(?:php|₱|p)?\s*(\d{1,2}(?:,\d{3})+|\d{1,5}(?:\.\d+)?)\s*(k)?\s*(?:/|\s*per\s*|\s+)(?:trip|biyahe|load)\b",
+        low,
+    )
+    if m_trip:
+        val = _parse_php_number(m_trip.group(1), bool(m_trip.group(2)))
+        if val and 500 <= int(val) <= 80000:
+            out["Rate_PHP_Per_Trip"] = val
+
+    # Per-CBM rate (strictly requires "/" or "per" to NEVER confuse "18 cbm" capacity with price!)
+    m_cbm = re.search(
+        r"(?:php|₱|p)?\s*(\d{2,4}(?:,\d{3})?(?:\.\d+)?)\s*(?:/\s*|\s+per\s+)(?:cbm|cu\.?\s*m|cubic)\b",
+        low,
+    )
+    if m_cbm:
+        val = _parse_php_number(m_cbm.group(1), False)
+        if val and 50 <= int(val) <= 10000:
+            out["Rate_PHP_Per_CBM"] = val
+
+    # Driver & Fuel inclusions
+    if re.search(r"\b(?:no\s+driver|without\s+driver|walang\s+driver|dry\s*lease|bare\s*unit|bare\s*rental)\b", low):
+        out["Driver_Included"] = "No"
+    elif re.search(r"\b(?:with\s+driver|kasama\s+(?:na\s+)?(?:ang\s+)?driver|w/\s*driver|wet\s*lease|operated)\b", low):
+        out["Driver_Included"] = "Yes"
+
+    if re.search(r"\b(?:no\s+(?:diesel|fuel)|without\s+(?:diesel|fuel)|walang\s+(?:diesel|krudo)|dry\s*lease|bare\s*unit|client\s*(?:shoulders?|provides?)\s*(?:diesel|fuel))\b", low):
+        out["Fuel_Included"] = "No"
+    elif re.search(r"\b(?:with\s+(?:driver\s+and\s+)?(?:diesel|fuel)|kasama\s+(?:na\s+)?(?:driver\s+(?:at|&)\s+)?(?:diesel|fuel|krudo)|wet\s*lease|all[\-\s]?in)\b", low):
+        out["Fuel_Included"] = "Yes"
+
+    # PH mobile number
+    m_phone = re.search(r"(?:\+63|0)9\d{2}[\s\-]?\d{3}[\s\-]?\d{4}", raw)
+    if m_phone:
+        out["Phone_Number"] = m_phone.group(0).strip()
+
+    return out
+
+
+def extract_quote_from_text(
+    text: str,
+    *,
+    backend: str = "qwen",
+    use_llm: bool = True,
+    env_path: Path | None = None,
+) -> dict[str, str]:
+    base = extract_quote_regex(text)
+    if not use_llm or not (text or "").strip():
+        return base
+
+    prompt = (
+        "Extract Philippine dump truck rental quote fields from this message as strict JSON ONLY.\n"
+        "Keys: Truck_Capacity_CBM, Truck_Type, Unit_Count, Location, Rate_PHP_Per_Month, "
+        "Rate_PHP_Per_Day, Rate_PHP_Per_Trip, Rate_PHP_Per_CBM, Driver_Included (Yes/No/''), "
+        "Fuel_Included (Yes/No/''), Availability, Phone_Number.\n"
+        "Rules: Use digits only for PHP rates (e.g. 180000 for 180k). Leave unknown keys as empty string ''. "
+        "NEVER confuse truck capacity (e.g. 18 CBM) with a PHP rate.\n\n"
+        f"MESSAGE:\n{text[:2500]}"
+    )
+    try:
+        raw = call_llm_text(prompt, backend=backend, env_path=env_path)
+        parsed = _parse_json_object(raw)
+        for k in (
+            "Truck_Capacity_CBM",
+            "Truck_Type",
+            "Unit_Count",
+            "Location",
+            "Rate_PHP_Per_Month",
+            "Rate_PHP_Per_Day",
+            "Rate_PHP_Per_Trip",
+            "Rate_PHP_Per_CBM",
+            "Driver_Included",
+            "Fuel_Included",
+            "Availability",
+            "Phone_Number",
+        ):
+            val = str(parsed.get(k) or "").strip()
+            if val and not base.get(k):
+                base[k] = val
+    except Exception:
+        pass
+    return base
+
+
+def qualify_post(
+    post: dict[str, Any],
+    *,
+    backend: str = "qwen",
+    use_llm: bool = True,
+    env_path: Path | None = None,
+) -> dict[str, Any]:
+    """Qualify a scraped Facebook Group post for 18 CBM dump truck rental availability."""
+    text = str(post.get("post_text") or "")
+    group_name = str(post.get("group_name") or "")
+    author = str(post.get("author_name") or "")
+    heur, reason = heuristic_screen_post(text, group_name=group_name)
+    rx = extract_quote_regex(text)
+
+    if heur is False:
+        return {
+            "qualified": False,
+            "confidence": "high",
+            "capacity_cbm": rx["Truck_Capacity_CBM"],
+            "truck_type": rx["Truck_Type"],
+            "unit_count": rx["Unit_Count"],
+            "location": str(post.get("location") or ""),
+            "reason": reason,
+        }
+
+    if heur is True and not use_llm:
+        return {
+            "qualified": True,
+            "confidence": "high",
+            "capacity_cbm": rx["Truck_Capacity_CBM"] or "18",
+            "truck_type": rx["Truck_Type"],
+            "unit_count": rx["Unit_Count"],
+            "location": str(post.get("location") or ""),
+            "reason": reason,
+        }
+
+    if not use_llm:
+        return {
+            "qualified": heur is True,
+            "confidence": "medium" if heur is None else "high",
+            "capacity_cbm": rx["Truck_Capacity_CBM"],
+            "truck_type": rx["Truck_Type"],
+            "unit_count": rx["Unit_Count"],
+            "location": str(post.get("location") or ""),
+            "reason": reason,
+        }
+
+    prompt = (
+        "Decide if this Facebook Group post is a genuine OFFER of an 18 CBM (18bm / 10W / 12W) dump truck FOR RENT in the Philippines.\n"
+        "Reject if: someone is LOOKING FOR (LF) trucks to rent, selling trucks only (not renting), hiring drivers, selling parts, or only offering small 4W/6W (<15 CBM) trucks.\n"
+        "Return strict JSON ONLY with keys: qualified (bool), confidence (high/medium/low), "
+        "capacity_cbm (string e.g. '18'), truck_type (string), unit_count (string), location (string), reason (string).\n\n"
+        f"GROUP: {group_name}\nAUTHOR: {author}\nPOST:\n{text[:2000]}"
+    )
+    try:
+        raw = call_llm_text(prompt, backend=backend, env_path=env_path)
+        parsed = _parse_json_object(raw)
+        if "qualified" in parsed:
+            return {
+                "qualified": bool(parsed.get("qualified")),
+                "confidence": str(parsed.get("confidence") or "medium"),
+                "capacity_cbm": str(parsed.get("capacity_cbm") or rx["Truck_Capacity_CBM"] or ("18" if heur else "")),
+                "truck_type": str(parsed.get("truck_type") or rx["Truck_Type"]),
+                "unit_count": str(parsed.get("unit_count") or rx["Unit_Count"]),
+                "location": str(parsed.get("location") or post.get("location") or ""),
+                "reason": str(parsed.get("reason") or reason),
+            }
+    except Exception:
+        pass
+
+    return {
+        "qualified": heur is True,
+        "confidence": "medium" if heur is None else "high",
+        "capacity_cbm": rx["Truck_Capacity_CBM"] or ("18" if heur else ""),
+        "truck_type": rx["Truck_Type"],
+        "unit_count": rx["Unit_Count"],
+        "location": str(post.get("location") or ""),
+        "reason": reason,
+    }
+
+
+def draft_initial_outreach(
+    lead_row: dict[str, Any],
+    *,
+    mode: str = "both",
+    variant_index: int = 0,
+    backend: str = "qwen",
+    use_llm: bool = False,
+    template_path: Path | None = None,
+    spec_path: Path | None = None,
+    env_path: Path | None = None,
+) -> dict[str, str]:
+    """Generate validated Comment and/or Messenger DM text rotated across natural Taglish variants."""
+    ctx = {
+        "capacity": str(lead_row.get("Truck_Capacity_CBM") or "18") + " CBM",
+        "location_hint": str(lead_row.get("Location") or ""),
+        "group_name": str(lead_row.get("Group_Name") or "Facebook group"),
+    }
+    base_comment = pick_rotated_template("comment", variant_index, template_path=template_path, context=ctx)
+    base_dm = pick_rotated_template("dm", variant_index, template_path=template_path, context=ctx)
+
+    comment_text = base_comment if mode in ("both", "comment") else ""
+    dm_text = base_dm if mode in ("both", "dm") else ""
+
+    if use_llm and mode in ("both", "dm"):
+        spec = load_rental_spec(spec_path)
+        rules = "\n".join(f"- {r}" for r in load_approved_rules())
+        prompt = (
+            "Rewrite this Taglish/English Facebook Messenger inquiry so it sounds warm, natural, and specific to the operator's post.\n"
+            "Keep under 550 chars. Do NOT include URLs, phone numbers, WhatsApp, or markdown fences. Do NOT invent site details not in the spec.\n\n"
+            f"RENTAL SPEC:\n{spec}\n\nAPPROVED RULES:\n{rules}\n\n"
+            f"POST SNIPPET: {str(lead_row.get('Post_Snippet') or '')[:500]}\n"
+            f"BASE TEMPLATE:\n{base_dm}\n\nReturn plain text message ONLY."
+        )
+        try:
+            candidate = call_llm_text(prompt, backend=backend, env_path=env_path).strip().strip('"')
+            ok, _ = validate_outbound_reply(candidate, max_chars=650)
+            if ok:
+                dm_text = candidate
+        except Exception:
+            pass
+
+    if comment_text:
+        ok_c, _ = validate_outbound_comment(comment_text)
+        if not ok_c:
+            comment_text = _FALLBACK_COMMENTS[variant_index % len(_FALLBACK_COMMENTS)]
+    if dm_text:
+        ok_d, _ = validate_outbound_reply(dm_text)
+        if not ok_d:
+            dm_text = _FALLBACK_DMS[variant_index % len(_FALLBACK_DMS)]
+
+    return {"comment": comment_text, "dm": dm_text}
+
+
+def _fallback_missing_fields_reply(missing_fields: list[str]) -> str:
+    ask_map = {
+        "Rate": "rental rate po (monthly, daily, per trip, or per CBM)",
+        "Truck_Capacity_CBM": "kung confirmed 18 CBM (18bm) po ang capacity",
+        "Driver_Included": "kung kasama na po ang driver",
+        "Fuel_Included": "kung kasama na po ang diesel/fuel (wet vs dry lease)",
+        "Unit_Count": "ilang 18 CBM units po ang available",
+        "Location": "saan po current garage location ng units",
+    }
+    asked = [ask_map[f] for f in missing_fields if f in ask_map]
+    if not asked:
+        return (
+            "Salamat po sa details! I-compile po namin ito para sa boss namin at mag-update po kami "
+            "once finalized na ang deployment schedule."
+        )
+    joined = ", ".join(asked[:4])
+    return f"Salamat po sa reply! Pwede po pa-confirm din {joined}? Para maisama po namin sa comparison ng boss namin. Salamat!"
+
+
+def draft_messenger_reply(
+    lead_row: dict[str, Any],
+    messages: list[dict[str, str]],
+    missing_fields: list[str],
+    *,
+    backend: str = "qwen",
+    use_llm: bool = True,
+    spec_path: Path | None = None,
+    env_path: Path | None = None,
+) -> dict[str, Any]:
+    """Draft a validated Taglish Messenger reply asking only for missing rental details."""
+    fallback = _fallback_missing_fields_reply(missing_fields)
+    if not use_llm:
+        return {"reply": fallback, "needs_human": False, "reason": "deterministic fallback"}
+
+    spec = load_rental_spec(spec_path)
+    rules = "\n".join(f"- {r}" for r in load_approved_rules())
+    convo = "\n".join(f"{m.get('sender', 'them')}: {m.get('text', '')}" for m in messages[-8:])
+    prompt = (
+        "You are a polite Filipino procurement assistant sourcing 18 CBM dump trucks for rent via Facebook Messenger.\n"
+        "Respond naturally in concise Taglish (max 450 chars). Never invent project location or budget not in RENTAL SPEC. "
+        "Never include URLs, WhatsApp links, or code fences.\n"
+        "Ask ONLY for the missing fields listed. If the operator asks a site/contract question not in RENTAL SPEC, "
+        "politely say our project engineer/boss will confirm the exact site details once we compile available 18 CBM rates, and set needs_human=true.\n"
+        'Return strict JSON ONLY: {"reply": "...", "needs_human": false, "reason": "..."}\n\n'
+        f"RENTAL SPEC:\n{spec}\n\nAPPROVED RULES:\n{rules}\n\n"
+        f"OPERATOR: {lead_row.get('Operator_Name', '')}\n"
+        f"MISSING FIELDS: {', '.join(missing_fields) if missing_fields else 'None'}\n"
+        f"RECENT MESSAGES:\n{convo}"
+    )
+    try:
+        raw = call_llm_text(prompt, backend=backend, env_path=env_path)
+        parsed = _parse_json_object(raw)
+        candidate = str(parsed.get("reply") or "").strip()
+        needs_human = bool(parsed.get("needs_human", False))
+        reason = str(parsed.get("reason") or "")
+        ok, err = validate_outbound_reply(candidate, max_chars=650)
+        if ok:
+            return {"reply": candidate, "needs_human": needs_human, "reason": reason}
+        return {"reply": fallback, "needs_human": True, "reason": f"LLM reply failed safety check: {err}"}
+    except Exception as exc:
+        return {"reply": fallback, "needs_human": False, "reason": f"LLM fallback: {exc}"}
