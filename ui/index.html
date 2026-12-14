@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dump Truck Agent — 18 CBM FB Dispatch</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <svg class="brand-mark" width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <path d="M3 18V9.5H16.5L18.5 18H3Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>
+          <path d="M18.5 11.5H23L25 14.5V18H18.5V11.5Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>
+          <circle cx="8" cy="20.5" r="2.3" stroke="currentColor" stroke-width="1.8"/>
+          <circle cx="21" cy="20.5" r="2.3" stroke="currentColor" stroke-width="1.8"/>
+          <path d="M5.5 9.5L8 6.5H15" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+        </svg>
+        <div class="brand-copy">
+          <h1 class="brand-title">Dump Truck Agent</h1>
+          <span class="brand-scope">18 CBM Facebook Groups &amp; Messenger · Hermes `dump-truck-agent` · Manila (+08:00)</span>
+        </div>
+      </div>
+
+      <div class="health-strip" role="status" aria-live="polite">
+        <span class="pill" id="pill-chrome" title="Dedicated Facebook Chrome CDP">
+          <span class="dot"></span>
+          <span class="pill-label">Chrome :9227</span>
+          <strong class="pill-value" id="val-chrome">Checking</strong>
+        </span>
+        <span class="pill" id="pill-hermes" title="Hermes dump-truck-agent scheduler heartbeat">
+          <span class="dot"></span>
+          <span class="pill-label">Hermes</span>
+          <strong class="pill-value" id="val-hermes">Checking</strong>
+        </span>
+        <span class="pill" id="pill-groups" title="Discovered Facebook Groups">
+          <span class="pill-label">FB Groups</span>
+          <strong class="pill-value mono" id="val-groups">0</strong>
+        </span>
+        <span class="pill" id="pill-quota" title="Daily warm-up engagement cap">
+          <span class="pill-label">Today</span>
+          <strong class="pill-value mono" id="val-quota">0 / 5</strong>
+        </span>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-icon" id="btn-theme" title="Toggle light or dark theme" aria-label="Toggle theme">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+          </svg>
+        </button>
+        <button type="button" class="btn btn-kill" id="btn-toggle-pause">
+          <span id="label-toggle-pause">Pause Sends</span>
+        </button>
+      </div>
+    </header>
+
+    <section class="alert-banner hidden" id="alert-banner" role="alert">
+      <div class="alert-body">
+        <strong id="alert-title">Automation paused</strong>
+        <p id="alert-detail"></p>
+      </div>
+      <div class="alert-actions" id="alert-actions"></div>
+    </section>
+
+    <main class="main-grid">
+      <!-- Dispatch Schedule + Timeline -->
+      <section class="panel panel-schedule">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">Manila Dispatch Schedule</h2>
+            <p class="panel-sub" id="schedule-summary">Loading Hermes cron schedule…</p>
+          </div>
+          <div class="clock-readout">
+            <span class="clock-label">Manila</span>
+            <time class="mono clock-time" id="manila-clock">--:--:--</time>
+          </div>
+        </div>
+
+        <div class="timeline-wrap" aria-label="Daily active dispatch window from 09:00 to 20:00 Manila time">
+          <div class="timeline-legend">
+            <span><i class="swatch swatch-autopilot"></i>Autopilot (hourly :10, 9–19)</span>
+            <span><i class="swatch swatch-inbox"></i>Messenger Watch (every 20m)</span>
+            <span><i class="swatch swatch-learn"></i>Hermes Digest 19:15</span>
+          </div>
+          <div class="timeline-track" id="timeline-track">
+            <div class="timeline-ticks" id="timeline-ticks"></div>
+            <div class="timeline-needle" id="timeline-needle" title="Current Manila time"></div>
+          </div>
+          <div class="timeline-axis" id="timeline-axis"></div>
+        </div>
+
+        <div class="schedule-list" id="schedule-list">
+          <p class="empty-msg">Loading Hermes jobs…</p>
+        </div>
+      </section>
+
+      <!-- Right Column: Controls & Add Group -->
+      <div class="side-stack">
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">Manual Controls</h2>
+              <p class="panel-sub">Safe dry-run default · Comment + Messenger DM</p>
+            </div>
+          </div>
+          <div class="control-grid">
+            <button type="button" class="btn btn-secondary" data-action="launch">Launch Chrome :9227</button>
+            <button type="button" class="btn btn-secondary" data-action="discover">Discover FB Groups</button>
+            <button type="button" class="btn btn-secondary" data-action="search">Search 18 CBM Posts</button>
+            <button type="button" class="btn btn-secondary" data-action="drive_dry">Autopilot Dry-Run</button>
+            <button type="button" class="btn btn-primary" data-action="drive_live">Run Autopilot LIVE</button>
+            <button type="button" class="btn btn-secondary" data-action="inbox_live">Watch Messenger LIVE</button>
+          </div>
+
+          <form class="add-group-form" id="add-group-form">
+            <label for="group-url-input">Add Facebook Group URL</label>
+            <div class="input-row">
+              <input id="group-url-input" type="url" placeholder="https://www.facebook.com/groups/..." required />
+              <button type="submit" class="btn btn-secondary">Add</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">Attention Queue</h2>
+              <p class="panel-sub" id="attention-sub">Escalated Messenger threads &amp; pending playbook rules</p>
+            </div>
+          </div>
+          <div id="attention-list" class="attention-list">
+            <p class="empty-msg">No items waiting for human review.</p>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- 18 CBM Rental Leads Table -->
+    <section class="panel panel-full">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">18 CBM Dump Truck Rental Leads</h2>
+          <p class="panel-sub" id="leads-sub">Extracted from Facebook Groups &amp; Messenger negotiations</p>
+        </div>
+        <div class="table-tools">
+          <div class="filter-tabs" id="lead-filters">
+            <button type="button" class="tab active" data-filter="all">All</button>
+            <button type="button" class="tab" data-filter="Quoted">Quoted</button>
+            <button type="button" class="tab" data-filter="Contacted">Contacted</button>
+            <button type="button" class="tab" data-filter="Pending">Pending</button>
+          </div>
+          <input type="search" id="lead-search" class="search-input" placeholder="Search operator, group, location…" />
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Operator &amp; Group</th>
+              <th>Truck Spec</th>
+              <th>Location</th>
+              <th>PHP Rates</th>
+              <th>Driver / Diesel</th>
+              <th>Outreach</th>
+            </tr>
+          </thead>
+          <tbody id="leads-tbody">
+            <tr><td colspan="7" class="empty-msg">No 18 CBM dump truck leads yet. Launch Chrome :9227 and run Discover + Search.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Discovered FB Groups + Live Logs -->
+    <section class="bottom-grid">
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">Facebook Group Directory</h2>
+            <p class="panel-sub" id="groups-sub">Auto-discovered + joined + seed groups</p>
+          </div>
+        </div>
+        <div class="table-wrap compact">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Group</th>
+                <th>Source</th>
+                <th>Privacy</th>
+                <th>Last Scanned</th>
+                <th>18 CBM Hits</th>
+              </tr>
+            </thead>
+            <tbody id="groups-tbody">
+              <tr><td colspan="5" class="empty-msg">No Facebook groups discovered yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">Live Automation Log</h2>
+            <p class="panel-sub">Tail of data/dumptruck_live.log</p>
+          </div>
+        </div>
+        <pre class="log-box mono" id="log-box">Waiting for activity…</pre>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
