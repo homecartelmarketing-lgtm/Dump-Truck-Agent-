@@ -2170,7 +2170,16 @@ async def run_engage(args: argparse.Namespace) -> dict[str, Any]:
     if preview_only and not send:
         v_idx = int(state.get("variant_index") or 0)
         for row in candidates:
-            draft = dumptruck_llm.draft_initial_outreach(row, mode=mode, variant_index=v_idx, use_llm=use_llm, backend=backend)
+            draft = dumptruck_llm.draft_initial_outreach(
+                row,
+                mode=mode,
+                variant_index=v_idx,
+                use_llm=use_llm,
+                backend=backend,
+                instructions_path=base_dir / "docs" / "Qwen Outreach Instructions.md",
+                recent_comments=state.get("recent_comments") or [],
+                recent_dms=state.get("recent_dms") or [],
+            )
             v_idx += 1
             print(f"\n--- PREVIEW: {row.get('Operator_Name')} ({row.get('Group_Name')}) ---")
             if draft["comment"]:
@@ -2202,7 +2211,16 @@ async def run_engage(args: argparse.Namespace) -> dict[str, Any]:
 
                 v_idx = int(state.get("variant_index") or 0)
                 state["variant_index"] = v_idx + 1
-                draft = dumptruck_llm.draft_initial_outreach(row, mode=mode, variant_index=v_idx, use_llm=use_llm, backend=backend)
+                draft = dumptruck_llm.draft_initial_outreach(
+                    row,
+                    mode=mode,
+                    variant_index=v_idx,
+                    use_llm=use_llm,
+                    backend=backend,
+                    instructions_path=base_dir / "docs" / "Qwen Outreach Instructions.md",
+                    recent_comments=state.get("recent_comments") or [],
+                    recent_dms=state.get("recent_dms") or [],
+                )
                 post_url = row.get("Post_URL") or ""
                 post_key = _make_post_key(row)
                 op_name = row.get("Operator_Name") or ""
@@ -2245,6 +2263,7 @@ async def run_engage(args: argparse.Namespace) -> dict[str, Any]:
                             row["Comment_Status"] = "Sent"
                             row["Outreach_Status"] = "Contacted"
                             row["Date_Contacted"] = today
+                            dumptruck_state.record_recent_outreach(state, "comment", draft["comment"])
                             save_leads_csv(leads_csv, leads)
 
                 # Step 2: Messenger DM
@@ -2282,6 +2301,7 @@ async def run_engage(args: argparse.Namespace) -> dict[str, Any]:
                             row["DM_Status"] = "Sent"
                             row["Outreach_Status"] = "Contacted"
                             row["Date_Contacted"] = today
+                            dumptruck_state.record_recent_outreach(state, "dm", draft["dm"])
                             save_leads_csv(leads_csv, leads)
                         elif send and status_d == "message_button_not_found":
                             row["DM_Status"] = "Restricted"

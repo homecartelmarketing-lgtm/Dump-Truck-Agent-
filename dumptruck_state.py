@@ -27,6 +27,8 @@ def _default_state() -> dict[str, Any]:
         "claimed_posts": {},
         "needs_human": [],
         "transcripts": [],
+        "recent_comments": [],
+        "recent_dms": [],
         "keyword_index": 0,
         "group_scan_index": 0,
         "variant_index": 0,
@@ -190,5 +192,17 @@ def append_transcript(state: dict[str, Any], entry: dict[str, Any], max_items: i
 def flag_needs_human(state: dict[str, Any], item: dict[str, Any], max_items: int = 100) -> None:
     items = state.setdefault("needs_human", [])
     items.append(item)
+    if len(items) > max_items:
+        del items[:-max_items]
+
+
+def record_recent_outreach(state: dict[str, Any], channel: str, text: str, max_items: int = 30) -> None:
+    """Remember the last N sent comments or DMs so Qwen never repeats or clones recent messages."""
+    clean = (text or "").strip()
+    if not clean:
+        return
+    key = "recent_comments" if channel == "comment" else "recent_dms"
+    items = state.setdefault(key, [])
+    items.append(clean)
     if len(items) > max_items:
         del items[:-max_items]

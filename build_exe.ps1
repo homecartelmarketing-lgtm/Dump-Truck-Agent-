@@ -35,6 +35,7 @@ Write-Host "[2/4] Compiling DumpTruckAgent.exe ($ModeFlag)..." -ForegroundColor 
     --add-data "groups.txt;defaults" `
     --add-data ".env.example;defaults" `
     --add-data "docs/learned_playbook.md;defaults/docs" `
+    --add-data "docs/Qwen Outreach Instructions.md;defaults/docs" `
     --hidden-import "websockets" `
     --hidden-import "websockets.legacy" `
     --hidden-import "websockets.legacy.client" `
@@ -64,6 +65,7 @@ Copy-Item (Join-Path $Root "inquiry_template.txt") $PortableDir
 Copy-Item (Join-Path $Root "groups.txt") $PortableDir
 Copy-Item (Join-Path $Root ".env.example") $PortableDir
 Copy-Item (Join-Path $Root "docs\learned_playbook.md") (Join-Path $PortableDir "docs\learned_playbook.md")
+Copy-Item (Join-Path $Root "docs\Qwen Outreach Instructions.md") (Join-Path $PortableDir "docs\Qwen Outreach Instructions.md")
 
 # Clean header-only CSVs so the other PC starts fresh
 "Rank,Operator_Name,Group_Name,Group_URL,Post_URL,Author_Profile_URL,Messenger_Thread_ID,Truck_Capacity_CBM,Truck_Type,Unit_Count,Location,Rate_PHP_Per_Month,Rate_PHP_Per_Day,Rate_PHP_Per_Trip,Rate_PHP_Per_CBM,Driver_Included,Fuel_Included,Availability,Phone_Number,Outreach_Status,Comment_Status,DM_Status,Date_Found,Date_Contacted,Post_Snippet,Notes" | Set-Content -Encoding UTF8 (Join-Path $PortableDir "dumptruck_shortlist.csv")

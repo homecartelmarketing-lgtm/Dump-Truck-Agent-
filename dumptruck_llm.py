@@ -1,8 +1,10 @@
 """Dual-backend LLM client, PHP rental quote parser, and Taglish drafter for Dump Truck Agent."""
 from __future__ import annotations
 
+import difflib
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -25,6 +27,7 @@ from dumptruck_safety import (
 BASE_DIR = dumptruck_paths.get_app_dir()
 DEFAULT_SPEC_FILE = BASE_DIR / "rental_spec.txt"
 DEFAULT_TEMPLATE_FILE = BASE_DIR / "inquiry_template.txt"
+DEFAULT_QWEN_INSTRUCTIONS_FILE = BASE_DIR / "docs" / "Qwen Outreach Instructions.md"
 DEFAULT_QWEN_MODEL = os.environ.get("DUMPTRUCK_QWEN_MODEL", "qwen3.8-flash")
 DEFAULT_QWEN_BASE_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
 DEFAULT_AGY_MODEL = os.environ.get("DUMPTRUCK_AGY_MODEL", "gemini-4-hydrogen-high")
@@ -124,6 +127,7 @@ def call_qwen_text(
     system: str = "",
     model: str | None = None,
     timeout: int = 90,
+    temperature: float = 0.2,
     env_path: Path | None = None,
 ) -> str:
     api_key, base_url = load_qwen_credentials(env_path)
@@ -138,7 +142,7 @@ def call_qwen_text(
         {
             "model": model or DEFAULT_QWEN_MODEL,
             "messages": messages,
-            "temperature": 0.2,
+            "temperature": float(temperature),
             "enable_thinking": False,
         }
     ).encode("utf-8")
@@ -204,13 +208,21 @@ def call_llm_text(
     backend: str = "qwen",
     model: str | None = None,
     timeout: int = 90,
+    temperature: float = 0.2,
     env_path: Path | None = None,
 ) -> str:
     chosen = (backend or "qwen").lower().strip()
     if chosen == "agy":
         return call_agy_text(prompt, system=system, model=model, timeout=timeout)
     try:
-        return call_qwen_text(prompt, system=system, model=model, timeout=timeout, env_path=env_path)
+        return call_qwen_text(
+            prompt,
+            system=system,
+            model=model,
+            timeout=timeout,
+            temperature=temperature,
+            env_path=env_path,
+        )
     except Exception as qwen_exc:
         if chosen == "auto":
             try:
@@ -246,6 +258,152 @@ def load_rental_spec(spec_path: Path | None = None) -> str:
     if not p.exists():
         return "REQUIRED_TRUCK: 18 CBM (18bm) Dump Truck for rent (10W/12W) in the Philippines."
     return p.read_text(encoding="utf-8", errors="replace").strip()
+
+
+def load_qwen_outreach_instructions(instructions_path: Path | None = None) -> str:
+    """Load the live editable Obsidian instruction note (`docs/Qwen Outreach Instructions.md`) for Qwen."""
+    candidates = [Path(instructions_path)] if instructions_path else [
+        DEFAULT_QWEN_INSTRUCTIONS_FILE,
+        dumptruck_paths.get_bundle_dir() / "defaults" / "docs" / "Qwen Outreach Instructions.md",
+        dumptruck_paths.get_bundle_dir() / "docs" / "Qwen Outreach Instructions.md",
+    ]
+    for p in candidates:
+        if p.exists() and p.is_file():
+            raw = p.read_text(encoding="utf-8", errors="replace").strip()
+            # Strip Obsidian YAML frontmatter so Qwen receives clean instructions
+            if raw.startswith("---"):
+                parts = raw.split("---", 2)
+                if len(parts) == 3:
+                    raw = parts[2].strip()
+            return raw[:4500]
+    return (
+        "Write natural, non-repetitive Filipino Taglish outreach for 10-wheeler standard dump truck rental "
+        "(>=18 CBM, NO wing type, target <= PHP 15,000). Reference the operator's post details, never clone templates, "
+        "never use numbered checklists on cold DMs, and never include links or phone numbers."
+    )
+
+
+OUTREACH_STYLES: tuple[tuple[str, str], ...] = (
+    ("casual_boss", "Casual friendly Pinoy logistics tone using 'Boss' or 'Sir', warm and natural, 2 short sentences."),
+    ("polite_taglish", "Polite Taglish procurement staff ('Hi po / Hello po'), clear and conversational."),
+    ("unit_specific", "Start immediately by referencing the specific truck brand/capacity seen in the post."),
+    ("location_first", "Open by asking about availability in the operator's area/location."),
+    ("short_direct", "Ultra-concise 1-2 line inquiry with zero fluff, high reply rate."),
+    ("budget_friendly", "Directly ask in a friendly way if their 10W 18 CBM+ unit fits a <= PHP 15,000 budget."),
+    ("warm_formal", "Professional Filipino company buyer tone ('Good day po, inquiring for our project...')."),
+    ("curious_availability", "Ask first how many 10W dump truck units are currently vacant/ready to haul."),
+    ("conversational_short", "Natural chatty Tagalog ('Kamusta po, tanong ko lang kung bakante pa...')."),
+    ("fleet_check", "Ask if they have 18-22 CBM standard dump body units (not wing type) ready for deployment."),
+    ("rate_opener", "Politely open straight with the rate & whether driver/diesel are included."),
+    ("page_inquiry", "Natural Facebook Business Page inquiry tone ('Hi team / Hello po, mag-inquire lang sa rental...')."),
+)
+
+
+def message_similarity(a: str, b: str) -> float:
+    """Normalized similarity ratio [0.0..1.0] to catch copy-paste or near-duplicate outreach texts."""
+    na = re.sub(r"[^a-z0-9\s]", " ", (a or "").lower())
+    nb = re.sub(r"[^a-z0-9\s]", " ", (b or "").lower())
+    na = re.sub(r"\s+", " ", na).strip()
+    nb = re.sub(r"\s+", " ", nb).strip()
+    if not na or not nb:
+        return 0.0
+    char_sim = difflib.SequenceMatcher(None, na, nb).ratio()
+    wa, wb = set(na.split()), set(nb.split())
+    jacc = len(wa & wb) / max(1, len(wa | wb))
+    return max(char_sim, jacc)
+
+
+def is_too_similar_to_recent(
+    candidate: str,
+    recent_messages: list[str] | None,
+    *,
+    threshold: float = 0.55,
+) -> tuple[bool, float]:
+    """Return `(too_similar, max_similarity)` against recent sent messages."""
+    best = 0.0
+    for prev in recent_messages or []:
+        sim = message_similarity(candidate, prev)
+        if sim > best:
+            best = sim
+    return best >= threshold, round(best, 3)
+
+
+def _short_operator_salutation(lead_row: dict[str, Any]) -> str:
+    raw = str(lead_row.get("Operator_Name") or "").strip()
+    if not raw or raw.lower() in ("facebook operator", "anonymous participant", "group member"):
+        return ""
+    # Use first name for people, or short name for businesses
+    tokens = raw.split()
+    if any(w in raw.lower() for w in ("rental", "trucking", "hauling", "corp", "services", "enterprises", "sales", "trading")):
+        return " ".join(tokens[:2])
+    return tokens[0]
+
+
+def _build_dynamic_fallback_outreach(
+    channel: str,
+    lead_row: dict[str, Any],
+    variant_index: int = 0,
+    recent_messages: list[str] | None = None,
+) -> str:
+    """Generate a natural, varied, non-cloning Taglish comment or cold DM when Qwen is unavailable."""
+    name = _short_operator_salutation(lead_row)
+    cap_raw = str(lead_row.get("Truck_Capacity_CBM") or "").strip()
+    cap_txt = f"{cap_raw} CBM" if cap_raw and "cbm" not in cap_raw.lower() else (cap_raw or "18 CBM+")
+    if "18" not in cap_txt and not re.search(r"\d", cap_txt):
+        cap_txt = "18 CBM+"
+    truck_raw = str(lead_row.get("Truck_Type") or "").strip()
+    truck_hint = truck_raw if truck_raw and "unspecified" not in truck_raw.lower() else "10W dump truck"
+    loc_raw = str(lead_row.get("Location") or "").strip()
+    loc_ok = bool(loc_raw and loc_raw.lower() not in ("philippines", "philippines (implied by context)", "ph", "unknown"))
+    loc_phrase = f" sa {loc_raw}" if loc_ok else ""
+    hi_name = f" {name}" if name else ""
+
+    if channel == "comment":
+        pool = [
+            f"Boss{hi_name}, available pa po ba yung {truck_hint} ({cap_txt}){loc_phrase}? Nag-PM po ako sa Messenger.",
+            f"Hi{hi_name} po! Inquire lang po sa {cap_txt} {truck_hint} for rent{loc_phrase}. Pa-check po ng message request, salamat!",
+            f"Good day{hi_name} po, open pa po ba yung {cap_txt} dump truck rental niyo{loc_phrase}? Nag-message po ako para sa rate.",
+            f"Hello{hi_name}! Pwede po pa-share ng rate para sa {cap_txt} standard dump truck{loc_phrase}? Nag-send na po ako ng PM.",
+            f"Sir/Ma'am{hi_name}, bakante pa po ba ang {truck_hint} ({cap_txt}){loc_phrase}? Message ko po kayo sa inbox.",
+            f"Kamusta po{hi_name}, naghahanap po kami ng {cap_txt} dump truck (hindi wing type){loc_phrase}. Nag-PM po ako!",
+            f"Hi po{hi_name}, magkano po rate ng {cap_txt} {truck_hint} niyo{loc_phrase}? Nag-inquire na rin po ako sa Messenger.",
+            f"Bossing{hi_name}, available pa ba for rent yung {cap_txt} dump body{loc_phrase}? Pa-check po PM salamat!",
+            f"Good pm po{hi_name}! Interested kami sa {cap_txt} {truck_hint}{loc_phrase}, nag-iwan po ako ng message sa inbox.",
+            f"Hello po{hi_name}, tanong ko lang kung ready to deploy pa yung {cap_txt} dump truck{loc_phrase}? Nag-PM na po ako.",
+            f"Sir{hi_name}, pasok po kaya sa 15k pababa yung {cap_txt} dump truck niyo{loc_phrase}? Pa-check po ng Messenger.",
+            f"Hi{hi_name}, inquiring lang po sa {truck_hint} ({cap_txt}) for hauling{loc_phrase}. Sent you a DM po!",
+        ]
+    else:
+        pool = [
+            f"Hi{hi_name} po! Nakita ko post niyo about sa {truck_hint}{loc_phrase}. Naghahanap kami ng 10W standard dump truck ({cap_txt}, hindi wing type) — magkano po best rate niyo? Target po sana namin 15k pababa.",
+            f"Hello{hi_name}, mag-inquire lang po sa {truck_hint} ({cap_txt}) for rent{loc_phrase}. Available pa po ba units niyo at magkano po ang rate (with/without driver & diesel)?",
+            f"Boss{hi_name}, kamusta po? Tanong lang kung bakante pa yung {cap_txt} dump truck niyo{loc_phrase} (hindi wing van). Kaya po kaya ng around 15,000 pababa ang rate?",
+            f"Good day{hi_name} po! Nagso-source po kami ng {cap_txt} 10-wheeler dump body{loc_phrase}. Pwede po malaman best PHP rate niyo at kung ilang units ang ready to deploy?",
+            f"Hi po{hi_name}, saw your listing for {truck_hint}{loc_phrase}. Looking for {cap_txt} standard dump truck (no wing type) with budget around PHP 15k pababa — pwede po makahingi ng quote?",
+            f"Sir/Ma'am{hi_name}, available pa po ba yung {cap_txt} dump truck rental niyo{loc_phrase}? Pa-share naman po ng rate at kung saan garahe ng units, salamat!",
+            f"Hello po{hi_name}! Interested kami mag-rent ng {cap_txt} 10W dump truck{loc_phrase} (standard dump body lang po). Magkano po daily/per-trip rate niyo at kasama na po ba driver?",
+            f"Kamusta{hi_name} po! Inquiring sa {truck_hint} ({cap_txt}) for rent{loc_phrase}. Target budget ng project namin ay 15k pababa — ano pong best rate at inclusions niyo?",
+            f"Good pm{hi_name} po, tanong ko lang kung may available kayong {cap_txt} 10-wheeler dump truck{loc_phrase}? Pwede po pa-send ng rate at kung wet or dry lease?",
+            f"Hi{hi_name}, naghahanap po kami ng {cap_txt} pataas na dump truck (hindi wing type){loc_phrase}. Magkano po pa-rent niyo at ilan units pa ang bakante ngayon?",
+            f"Boss{hi_name}, pwede po makahingi ng quotation para sa {truck_hint} ({cap_txt}){loc_phrase}? Mas okay po kung pasok sa 15k pababa — pa-advice na rin po kung may driver/fuel.",
+            f"Hello{hi_name} po! Open pa po ba for hauling yung {cap_txt} dump truck niyo{loc_phrase}? Pa-share po ng best rate at location ng garahe para maisama namin sa shortlist.",
+        ]
+
+    # Pick least-similar candidate starting from rotated variant_index
+    n = len(pool)
+    ordered = [pool[(variant_index + i) % n] for i in range(n)]
+    if not recent_messages:
+        return ordered[0]
+    best_msg = ordered[0]
+    best_sim = 2.0
+    for cand in ordered:
+        too_sim, sim = is_too_similar_to_recent(cand, recent_messages, threshold=0.55)
+        if not too_sim:
+            return cand
+        if sim < best_sim:
+            best_sim = sim
+            best_msg = cand
+    return best_msg
 
 
 def load_inquiry_templates(template_path: Path | None = None) -> dict[str, list[str]]:
@@ -619,37 +777,96 @@ def draft_initial_outreach(
     use_llm: bool = False,
     template_path: Path | None = None,
     spec_path: Path | None = None,
+    instructions_path: Path | None = None,
+    recent_comments: list[str] | None = None,
+    recent_dms: list[str] | None = None,
     env_path: Path | None = None,
 ) -> dict[str, str]:
-    """Generate validated Comment and/or Messenger DM text rotated across natural Taglish variants."""
-    ctx = {
-        "capacity": str(lead_row.get("Truck_Capacity_CBM") or "18") + " CBM",
-        "location_hint": str(lead_row.get("Location") or ""),
-        "group_name": str(lead_row.get("Group_Name") or "Facebook group"),
-    }
-    base_comment = pick_rotated_template("comment", variant_index, template_path=template_path, context=ctx)
-    base_dm = pick_rotated_template("dm", variant_index, template_path=template_path, context=ctx)
+    """Generate unique, non-repetitive Comment & Messenger DM guided by Obsidian `docs/Qwen Outreach Instructions.md`."""
+    comment_text = ""
+    dm_text = ""
 
-    comment_text = base_comment if mode in ("both", "comment") else ""
-    dm_text = base_dm if mode in ("both", "dm") else ""
+    style_idx = (variant_index + random.randint(0, len(OUTREACH_STYLES) - 1)) % len(OUTREACH_STYLES)
+    style_name, style_desc = OUTREACH_STYLES[style_idx]
+    dm_style_name, dm_style_desc = OUTREACH_STYLES[(style_idx + 5) % len(OUTREACH_STYLES)]
 
-    if use_llm and mode in ("both", "dm"):
+    if use_llm:
+        obsidian_brain = load_qwen_outreach_instructions(instructions_path)
         spec = load_rental_spec(spec_path)
         rules = "\n".join(f"- {r}" for r in load_approved_rules())
-        prompt = (
-            "Rewrite this Taglish/English Facebook Messenger inquiry so it sounds warm, natural, and specific to the operator's post.\n"
-            "Keep under 550 chars. Do NOT include URLs, phone numbers, WhatsApp, or markdown fences. Do NOT invent site details not in the spec.\n\n"
-            f"RENTAL SPEC:\n{spec}\n\nAPPROVED RULES:\n{rules}\n\n"
-            f"POST SNIPPET: {str(lead_row.get('Post_Snippet') or '')[:500]}\n"
-            f"BASE TEMPLATE:\n{base_dm}\n\nReturn plain text message ONLY."
+        lead_ctx = (
+            f"OPERATOR NAME: {lead_row.get('Operator_Name') or 'Operator'}\n"
+            f"GROUP / CHANNEL: {lead_row.get('Group_Name') or 'Facebook'}\n"
+            f"TRUCK TYPE / BRAND: {lead_row.get('Truck_Type') or '10W Dump Truck'}\n"
+            f"CAPACITY: {lead_row.get('Truck_Capacity_CBM') or '18+'} CBM\n"
+            f"LOCATION: {lead_row.get('Location') or ''}\n"
+            f"POST SNIPPET: {str(lead_row.get('Post_Snippet') or '')[:450]}"
         )
-        try:
-            candidate = call_llm_text(prompt, backend=backend, env_path=env_path).strip().strip('"')
-            ok, _ = validate_outbound_reply(candidate, max_chars=650)
-            if ok:
-                dm_text = candidate
-        except Exception:
-            pass
+
+        def _gen_unique(channel: str, s_name: str, s_desc: str, recent_list: list[str] | None) -> str:
+            avoid_block = "\n".join(f"- {m[:180]}" for m in (recent_list or [])[-8:]) or "(none yet)"
+            if channel == "comment":
+                task_note = (
+                    "Write ONE brand-new short Facebook Group COMMENT (1-2 natural Pinoy sentences, 70-210 chars).\n"
+                    "Mention that you sent a PM/DM on Messenger and reference a real detail from the post (name/truck/area) if available."
+                )
+                max_c = 280
+            else:
+                task_note = (
+                    "Write ONE brand-new short, natural first cold Facebook Messenger DM (2-3 conversational sentences, 110-330 chars).\n"
+                    "NO numbered checklist (1. 2. 3.), NO robotic copy-paste wording. Ask availability + best PHP rate (target <= 15k pababa for 10W >=18 CBM standard dump truck, not wing type)."
+                )
+                max_c = 500
+
+            for attempt, temp in enumerate((0.85, 0.95)):
+                retry_nudge = (
+                    "\nCRITICAL RETRY: Your previous draft was too similar to a recently sent message. "
+                    "Use a COMPLETELY different opening word, sentence order, and vocabulary!\n"
+                    if attempt > 0
+                    else ""
+                )
+                prompt = (
+                    f"{task_note}\n"
+                    f"ASSIGNED CONVERSATION STYLE ({s_name}): {s_desc}\n"
+                    f"{retry_nudge}\n"
+                    f"LEAD DETAILS:\n{lead_ctx}\n\n"
+                    f"RENTAL SPEC:\n{spec}\n\n"
+                    f"APPROVED RULES:\n{rules}\n\n"
+                    f"RECENTLY SENT MESSAGES (DO NOT copy or reuse phrasing/openings from these):\n{avoid_block}\n\n"
+                    "Return plain message text ONLY (no quotes, no markdown, no links, no phone numbers)."
+                )
+                try:
+                    cand = call_llm_text(
+                        prompt,
+                        system=obsidian_brain,
+                        backend=backend,
+                        temperature=temp,
+                        env_path=env_path,
+                    ).strip().strip('"').strip("'")
+                    ok = (
+                        validate_outbound_comment(cand, max_chars=max_c)[0]
+                        if channel == "comment"
+                        else validate_outbound_reply(cand, max_chars=max_c)[0]
+                    )
+                    if not ok:
+                        continue
+                    too_sim, _ = is_too_similar_to_recent(cand, recent_list, threshold=0.55)
+                    if not too_sim or attempt == 1:
+                        return cand
+                except Exception:
+                    break
+            return ""
+
+        if mode in ("both", "comment"):
+            comment_text = _gen_unique("comment", style_name, style_desc, recent_comments)
+        if mode in ("both", "dm"):
+            dm_text = _gen_unique("dm", dm_style_name, dm_style_desc, recent_dms)
+
+    # Dynamic, non-repeating fallback when offline or if Qwen call failed
+    if mode in ("both", "comment") and not comment_text:
+        comment_text = _build_dynamic_fallback_outreach("comment", lead_row, variant_index, recent_comments)
+    if mode in ("both", "dm") and not dm_text:
+        dm_text = _build_dynamic_fallback_outreach("dm", lead_row, variant_index, recent_dms)
 
     if comment_text:
         ok_c, _ = validate_outbound_comment(comment_text)
@@ -706,6 +923,7 @@ def draft_messenger_reply(
         return {"reply": fallback, "needs_human": False, "reason": "deterministic fallback"}
 
     spec = load_rental_spec(spec_path)
+    obsidian_brain = load_qwen_outreach_instructions()
     rules = "\n".join(f"- {r}" for r in load_approved_rules())
     convo = "\n".join(f"{m.get('sender', 'them')}: {m.get('text', '')}" for m in messages[-8:])
     neg_note = (
@@ -729,7 +947,7 @@ def draft_messenger_reply(
         f"RECENT MESSAGES:\n{convo}"
     )
     try:
-        raw = call_llm_text(prompt, backend=backend, env_path=env_path)
+        raw = call_llm_text(prompt, system=obsidian_brain, backend=backend, temperature=0.55, env_path=env_path)
         parsed = _parse_json_object(raw)
         candidate = str(parsed.get("reply") or "").strip()
         needs_human = _coerce_bool(parsed.get("needs_human", False))

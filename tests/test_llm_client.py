@@ -135,3 +135,79 @@ def test_draft_initial_outreach_rotates_and_validates():
     assert out0["dm"] != out1["dm"]
     assert "18" in out0["comment"]
     assert "18" in out0["dm"]
+
+
+def test_obsidian_qwen_instructions_and_anti_repetition_retry(tmp_path: Path, monkeypatch):
+    import dumptruck_llm
+    import dumptruck_state
+
+    # 1. Live Obsidian note loading strips frontmatter and reflects user edits immediately
+    note = tmp_path / "Qwen Outreach Instructions.md"
+    note.write_text(
+        "---\ntitle: Test\n---\n\nCUSTOM_OBSIDIAN_RULE: Always sound natural and never repeat.\n",
+        encoding="utf-8",
+    )
+    loaded = dumptruck_llm.load_qwen_outreach_instructions(note)
+    assert "CUSTOM_OBSIDIAN_RULE" in loaded
+    assert not loaded.startswith("---")
+
+    # 2. Similarity guard forces automatic retry when Qwen repeats a recent DM/comment
+    prev_comment = "Boss Juan, available pa po ba yung HOWO 10W niyo sa Bulacan? Nag-PM po ako."
+    prev_dm = "Hi Juan po! Ask lang kung available pa yung 10W dump truck niyo sa Bulacan at magkano best rate?"
+
+    calls: list[dict] = []
+
+    def fake_llm(prompt: str, **kwargs):
+        calls.append({"prompt": prompt, "system": kwargs.get("system", ""), "temperature": kwargs.get("temperature")})
+        # Comment attempt 1 -> near-duplicate of prev_comment (must trigger retry!)
+        if "Facebook Group COMMENT" in prompt and "CRITICAL RETRY" not in prompt:
+            return "Boss Juan, available pa po ba yung HOWO 10W niyo sa Bulacan? Nag-PM po ako!"
+        if "Facebook Group COMMENT" in prompt and "CRITICAL RETRY" in prompt:
+            return "Good day sir, open pa po ba yung 20 CBM dump truck rental niyo? Pa-check po inbox salamat."
+        # DM attempt 1 -> near-duplicate of prev_dm (must trigger retry!)
+        if "Messenger DM" in prompt and "CRITICAL RETRY" not in prompt:
+            return "Hi Juan po! Ask lang kung available pa yung 10W dump truck niyo sa Bulacan at magkano best rate po?"
+        return "Kamusta sir? Naghahanap kami ng 20 CBM dump body (hindi wing type), pasok kaya sa 15k pababa ang renta?"
+
+    monkeypatch.setattr(dumptruck_llm, "call_llm_text", fake_llm)
+    out = dumptruck_llm.draft_initial_outreach(
+        {"Operator_Name": "Juan Dela Cruz", "Truck_Type": "HOWO 10W", "Truck_Capacity_CBM": "20", "Location": "Bulacan"},
+        mode="both",
+        variant_index=0,
+        use_llm=True,
+        instructions_path=note,
+        recent_comments=[prev_comment],
+        recent_dms=[prev_dm],
+    )
+    # Must have retried BOTH comment and DM -> 4 LLM calls total, all carrying live Obsidian system instructions
+    assert len(calls) == 4
+    assert all("CUSTOM_OBSIDIAN_RULE" in c["system"] for c in calls)
+    assert calls[0]["temperature"] >= 0.8
+    assert calls[1]["temperature"] > calls[0]["temperature"]
+    assert "Good day sir" in out["comment"]
+    assert "Kamusta sir" in out["dm"]
+
+    # 3. Offline fallback generates 10 distinct comments & DMs without repeating
+    seen_c: list[str] = []
+    seen_d: list[str] = []
+    for i in range(10):
+        res = dumptruck_llm.draft_initial_outreach(
+            {"Operator_Name": f"Operator {i}", "Truck_Type": "10W Dump Truck", "Truck_Capacity_CBM": "20", "Location": "Cavite"},
+            mode="both",
+            variant_index=i,
+            use_llm=False,
+            recent_comments=seen_c,
+            recent_dms=seen_d,
+        )
+        assert res["comment"] not in seen_c
+        assert res["dm"] not in seen_d
+        seen_c.append(res["comment"])
+        seen_d.append(res["dm"])
+
+    # 4. State remembers last 30 sent items cleanly
+    st = dumptruck_state._default_state()
+    for i in range(35):
+        dumptruck_state.record_recent_outreach(st, "dm", f"unique dm {i}", max_items=30)
+    assert len(st["recent_dms"]) == 30
+    assert st["recent_dms"][0] == "unique dm 5"
+

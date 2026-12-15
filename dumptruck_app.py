@@ -35,6 +35,7 @@ STARTER_FILES: tuple[tuple[str, str], ...] = (
     ("groups.txt", "groups.txt"),
     (".env.example", ".env.example"),
     ("docs/learned_playbook.md", "docs/learned_playbook.md"),
+    ("docs/Qwen Outreach Instructions.md", "docs/Qwen Outreach Instructions.md"),
 )
 
 
