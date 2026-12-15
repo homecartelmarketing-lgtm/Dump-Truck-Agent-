@@ -69,7 +69,24 @@ Implements [[Continuous Loop & Broad Search Plan]] · Vault Home: [[README]].
 | 8 | **Howo Sinotruk PH** | HOWO Sinotruk (`20 CBM`) | Philippines | — | Pending |
 | 9 | **Unimax Rental** | Dump Truck for Rent | Pampanga | `0976-637-3066` | Pending |
 
-## 4. Next Operational Steps
-1. On the target PC, extract the freshly rebuilt `DumpTruckAgent-Portable.zip`, place `.env` next to `DumpTruckAgent.exe`, and double-click `DumpTruckAgent.exe`.
+## 4. Phase 2 Polish Pass (`15:15–15:25`, 7 Live-Audit Improvements)
+
+| # | Improvement Shipped | Verified Result |
+|---|---|---|
+| 1 | **Chrome `Leave site?` (`beforeunload`) Auto-Bypass** (`CDPSession`) | Suppressed `beforeunload` + auto-accepts `Page.javascriptDialogOpening` (`test_cdp_session_auto_accepts_leave_site_beforeunload_dialog` PASSED) |
+| 2 | **`Recent Posts` Filter Toggle** (`_enable_recent_posts_filter`) | Alternates Facebook Search to fresh daily posts instead of stale Top Posts |
+| 3 | **Level 1 Photo / Flyer Alt-Text OCR** (`<img alt>`) | Extracts Facebook auto-OCR `text that says '...'` from flyer/poster images before screening |
+| 4 | **LF Comment-Miner** (`_mine_comments_from_lf_posts`) | Live verified: mined owner comments directly from active `"LF Dump Truck"` posts |
+| 5 | **Financing / Truck Dealer Rejection + Expanded Post Upgrade** | Added `low down payment`, `in-house financing`, `brand new unit` to `_SALE_ONLY_RE` and removed false-positive `Howo Sinotruk PH` |
+| 6 | **Off-Topic Group Pruning + Yield-Weighted Rotation** | Pruned `ALL PARTS`, `BUY N SELL`, `Dropside`, `for sale` groups (`30 -> 25` clean groups) + 4-hit zero-yield cooldown |
+| 7 | **PH Phone Dedupe + Instant Thread-ID Poll + Dashboard `Open Chat`** | Deduplicated same-phone alias `RAA Hauling` (`0969-057-5027`), added 6s post-send thread-ID poll & 1-click `Open Chat` link in `ui/app.js` |
+
+- **Automated Test Suite:** **`55 passed`** (including `tests/test_search_polish.py`).
+- **Live Verification (`18 cbm dump truck` + top 3 proven groups + LF Comment-Miner + FB Pages + Marketplace):**
+  - Found **Jun Jhay** (`HOWO 10W`, `09672539802`, direct `Post_URL` captured in *Dumptruck 10 & 12 Wheeler Group*).
+- **Rebuilt Portable Bundles:** `dist/DumpTruckAgent-Portable.zip` (clean template) and `dist/DumpTruckAgent-WithData.zip` (pre-loaded with 8 clean unique leads, 25 clean groups, and Messenger history).
+
+## 5. Next Operational Steps
+1. On the target PC, extract **`DumpTruckAgent-WithData.zip`**, place `.env` next to `DumpTruckAgent.exe`, and double-click `DumpTruckAgent.exe`.
 2. In Chrome `:9227`, click **Join Group** on any Private PH dump truck groups listed in `facebook_groups.csv` for maximum lead flow.
 3. Optional: adjust `DUMPTRUCK_DAILY_CAP` in `.env` (`20` for Safe High-Volume, or `0` for Unlimited on a spare FB account).

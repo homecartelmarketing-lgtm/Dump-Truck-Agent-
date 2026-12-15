@@ -701,6 +701,15 @@ def save_leads_csv(path: Path, rows: list[dict[str, str]]) -> None:
     _write_csv_atomic(Path(path), LEAD_FIELDS, normalized)
 
 
+def _normalize_ph_phone(phone: str) -> str:
+    digits = re.sub(r"[^0-9]", "", str(phone or ""))
+    if digits.startswith("639") and len(digits) == 12:
+        digits = "0" + digits[2:]
+    if len(digits) == 11 and digits.startswith("09"):
+        return digits
+    return ""
+
+
 def _canonical_profile_url(url: str) -> str:
     norm = dumptruck_safety.normalize_fb_post_url(url)
     if not norm:
@@ -718,6 +727,7 @@ def merge_lead(rows: list[dict[str, str]], candidate: dict[str, Any]) -> bool:
     norm_post = dumptruck_safety.normalize_fb_post_url(str(candidate.get("Post_URL") or ""))
     op_name = str(candidate.get("Operator_Name") or "").strip()
     author_url = _canonical_profile_url(str(candidate.get("Author_Profile_URL") or ""))
+    cand_phone = _normalize_ph_phone(str(candidate.get("Phone_Number") or ""))
     if not op_name and not norm_post:
         return False
 
@@ -733,6 +743,9 @@ def merge_lead(rows: list[dict[str, str]], candidate: dict[str, Any]) -> bool:
             return False
         ex_op = (existing.get("Operator_Name") or "").strip().lower()
         if not is_generic_op and ex_op and ex_op == op_low:
+            return False
+        ex_phone = _normalize_ph_phone(existing.get("Phone_Number", ""))
+        if cand_phone and ex_phone and cand_phone == ex_phone:
             return False
 
     today = datetime.date.today().isoformat()
@@ -1054,6 +1067,19 @@ async def _extract_posts_from_page(cdp: CDPSession, default_group_name: str = ""
         var fullLines = (card.innerText || '').split('\\n').filter(function(ln){ return ln.trim() !== 'Facebook'; });
         var fullTxt = fullLines.join('\\n').trim();
         var txt = (msgTxt.length >= 20) ? msgTxt : ((dirTxt.length >= 25) ? dirTxt : fullTxt);
+        // Level 1 Photo / Flyer Alt-Text OCR: extract Facebook's auto-OCR "text that says '...'" from card images
+        var imgs = Array.prototype.slice.call(card.querySelectorAll('img[alt]'));
+        var ocrParts = [];
+        for (var m = 0; m < imgs.length; m++) {
+          var alt = (imgs[m].getAttribute('alt') || '').trim();
+          var lowAlt = alt.toLowerCase();
+          if (alt.length >= 16 && (lowAlt.indexOf('text that says') !== -1 || lowAlt.indexOf('dump') !== -1 || lowAlt.indexOf('truck') !== -1 || lowAlt.indexOf('rent') !== -1)) {
+            if (ocrParts.indexOf(alt) === -1) ocrParts.push(alt);
+          }
+        }
+        if (ocrParts.length) {
+          txt = (txt ? txt + '\\n' : '') + '[IMAGE_OCR] ' + ocrParts.join(' | ');
+        }
         if (txt.length < 25) continue;
 
         var postUrl = '';
@@ -1135,18 +1161,25 @@ async def _scroll_and_extract_posts(
     default_group_name: str = "",
     default_group_url: str = "",
 ) -> list[dict[str, str]]:
-    """Collect posts incrementally across scroll steps (defeats Facebook virtualized feed DOM unmounting)."""
+    """Collect posts incrementally across scroll steps, replacing truncated 'See more' cards with expanded text."""
     collected: list[dict[str, str]] = []
-    seen_keys: set[str] = set()
+    by_key: dict[str, int] = {}
     for step in range(max(1, scrolls) + 1):
         batch = await _extract_posts_from_page(
             cdp, default_group_name=default_group_name, default_group_url=default_group_url
         )
         for p in batch:
-            key = p.get("post_url") or f"{p.get('author_name','')}|{p.get('post_text','')[:90]}"
-            if key in seen_keys:
+            txt = p.get("post_text") or ""
+            # Group truncated & expanded versions of the same card under one stable key
+            key = p.get("post_url") or f"{(p.get('author_name') or '').lower()}|{txt[:48].lower()}"
+            if key in by_key:
+                prev_idx = by_key[key]
+                prev_txt = collected[prev_idx].get("post_text") or ""
+                # Upgrade truncated card ("... See more") whenever a longer/expanded version arrives
+                if len(txt) > len(prev_txt) or ("see more" in prev_txt.lower() and "see more" not in txt.lower()):
+                    collected[prev_idx] = p
                 continue
-            seen_keys.add(key)
+            by_key[key] = len(collected)
             collected.append(p)
         if step < max(1, scrolls):
             await cdp.scroll_feed(steps=1, pause_s=2.0)
@@ -1440,6 +1473,164 @@ async def _extract_marketplace_item_detail(cdp: CDPSession, item_url: str, card_
     )
 
 
+def select_groups_for_scan(
+    active_groups: list[dict[str, str]],
+    state: dict[str, Any],
+    max_groups: int,
+) -> list[dict[str, str]]:
+    """Yield-weighted group selection: proven groups scan first; repeated 0-hit groups cool down to every 4th cycle."""
+    if not active_groups or max_groups <= 0:
+        return []
+    streaks = state.setdefault("group_zero_streaks", {})
+    cycle_num = int(state.get("group_cycle_counter") or 0) + 1
+    state["group_cycle_counter"] = cycle_num
+
+    def _hits_of(g: dict[str, str]) -> int:
+        raw = re.sub(r"[^0-9]", "", str(g.get("Matching_Posts_Found") or "0"))
+        return int(raw) if raw else 0
+
+    eligible: list[dict[str, str]] = []
+    for g in active_groups:
+        gid = g.get("Group_ID") or ""
+        streak = int(streaks.get(gid) or 0)
+        # Cooldown groups with >=4 consecutive zero-hit scans unless it's every 4th cycle or they have historical hits
+        if streak >= 4 and _hits_of(g) == 0 and (cycle_num % 4 != 0):
+            continue
+        eligible.append(g)
+
+    pool = eligible or active_groups
+    # Prioritize proven high-yield groups first while rotating cleanly through the pool
+    pool_sorted = sorted(pool, key=lambda g: (-_hits_of(g), int(streaks.get(g.get("Group_ID") or "") or 0)))
+    start_idx = int(state.get("group_scan_index") or 0) % len(pool_sorted)
+    picked = [pool_sorted[(start_idx + i) % len(pool_sorted)] for i in range(min(max_groups, len(pool_sorted)))]
+    state["group_scan_index"] = (start_idx + len(picked)) % len(pool_sorted)
+    return picked
+
+
+async def _enable_recent_posts_filter(cdp: CDPSession) -> bool:
+    """Click Facebook Search's 'Recent Posts' switch so results return fresh daily posts instead of stale Top Posts."""
+    js = """(function(){
+      var switches = Array.prototype.slice.call(document.querySelectorAll('input[type="checkbox"], div[role="switch"], input[role="switch"]'));
+      for (var i = 0; i < switches.length; i++) {
+        var el = switches[i];
+        var label = ((el.getAttribute('aria-label') || '') + ' ' + ((el.closest('div') && el.closest('div').innerText) || '')).toLowerCase();
+        if (label.indexOf('recent posts') !== -1) {
+          var checked = el.checked || el.getAttribute('aria-checked') === 'true';
+          if (!checked) { el.click(); return true; }
+          return true;
+        }
+      }
+      return false;
+    })()"""
+    try:
+        toggled = bool(await cdp.eval(js))
+        if toggled:
+            await asyncio.sleep(2.5)
+        return toggled
+    except Exception:
+        return False
+
+
+async def _mine_comments_from_lf_posts(
+    cdp: CDPSession,
+    lf_posts: list[dict[str, str]],
+    *,
+    max_posts: int = 2,
+) -> list[dict[str, str]]:
+    """Open active 'LF / Looking For Dump Truck' posts and mine comments from fleet owners offering available units."""
+    mined: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+    for lp in lf_posts:
+        purl = str(lp.get("post_url") or "").strip()
+        if not purl or purl in seen_urls or not dumptruck_safety.is_allowed_facebook_url(purl):
+            continue
+        seen_urls.add(purl)
+        if len(seen_urls) > max_posts:
+            break
+        await cdp.navigate(purl, wait_s=4.0)
+        # Click "View more comments" once if present
+        try:
+            await cdp.eval(
+                """(function(){
+                  var btns = Array.prototype.slice.call(document.querySelectorAll('div[role="button"], span[role="button"]'));
+                  for (var i = 0; i < btns.length; i++) {
+                    var t = (btns[i].innerText || '').trim().toLowerCase();
+                    if (t.indexOf('view more comments') !== -1 || t.indexOf('more comments') !== -1) {
+                      btns[i].click();
+                      return true;
+                    }
+                  }
+                  return false;
+                })()"""
+            )
+            await asyncio.sleep(1.5)
+        except Exception:
+            pass
+        raw_comments = await cdp.eval(
+            """(function(){
+              var nodes = Array.prototype.slice.call(document.querySelectorAll('div[role="article"][aria-label*="Comment by"], div[role="article"][aria-label*="Reply by"]'));
+              var out = [];
+              for (var i = 0; i < nodes.length && out.length < 25; i++) {
+                var el = nodes[i];
+                var txt = (el.innerText || '').trim().replace(/\\n+/g, ' ');
+                if (txt.length < 14) continue;
+                var author = '';
+                var prof = '';
+                var links = Array.prototype.slice.call(el.querySelectorAll('a[href]'));
+                for (var j = 0; j < links.length; j++) {
+                  var h = links[j].href || '';
+                  var lt = (links[j].innerText || '').trim().split('\\n')[0].trim();
+                  var bad = (h.indexOf('/photo') !== -1 || h.indexOf('/hashtag/') !== -1 || h.indexOf('/posts/') !== -1 || h.indexOf('/search/') !== -1);
+                  if (!bad && h.indexOf('facebook.com/') !== -1 && lt.length >= 2 && lt.length <= 70) {
+                    author = lt;
+                    prof = h;
+                    break;
+                  }
+                }
+                if (author && prof) {
+                  out.push({ author_name: author, author_profile_url: prof, comment_text: txt.slice(0, 900) });
+                }
+              }
+              return out;
+            })()"""
+        )
+        if not isinstance(raw_comments, list):
+            continue
+        for c in raw_comments:
+            if not isinstance(c, dict):
+                continue
+            ctext = str(c.get("comment_text") or "").strip()
+            low = ctext.lower()
+            # Keep only comments that actually offer units/rental/availability (skip "up", "pm sent", "how much")
+            if dumptruck_safety.is_wing_type_text(ctext):
+                continue
+            offer_cue = any(
+                k in low
+                for k in (
+                    "available", "meron", "may unit", "units", "for rent", "rental",
+                    "howo", "shacman", "10w", "10 wheeler", "12w", "18cbm", "18 cbm",
+                    "20cbm", "20 cbm", "22cbm", "09", "+639", "per day", "per month", "per trip",
+                )
+            )
+            if not offer_cue:
+                continue
+            mined.append(
+                normalize_scraped_post(
+                    {
+                        "post_url": purl,
+                        "group_name": (lp.get("group_name") or "FB Group") + " (LF Comment)",
+                        "group_url": lp.get("group_url") or "",
+                        "author_name": c.get("author_name") or "",
+                        "author_profile_url": c.get("author_profile_url") or "",
+                        "post_text": f"FOR RENT / AVAILABLE OWNER COMMENT on LF dump truck post: {ctext}",
+                    },
+                    default_group_name=lp.get("group_name") or "FB Group",
+                    default_group_url=lp.get("group_url") or "",
+                )
+            )
+    return mined
+
+
 async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], str]:
     port = int(args.port)
     groups_csv = Path(getattr(args, "groups_csv", DEFAULT_GROUPS_CSV))
@@ -1507,7 +1698,8 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
             return hits
 
         async with CDPSession(tab["webSocketDebuggerUrl"]) as cdp:
-            # 1. Global Facebook post search (broad rotated PH Taglish/Brand/Regional queries)
+            lf_candidates: list[dict[str, str]] = []
+            # 1. Global Facebook post search (broad rotated PH Taglish/Brand/Regional queries + Recent Posts toggle)
             if include_global:
                 queries_to_run = [query]
                 if not getattr(args, "single_query", False):
@@ -1518,6 +1710,9 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
                             queries_to_run.append(q_extra)
                     state["global_extra_index"] = (q_start + 2) % len(DEFAULT_SEARCH_QUERIES)
                     dumptruck_state.save_state(state, state_path)
+                use_recent = bool(int(state.get("recent_toggle_parity") or 0) % 2 == 0)
+                state["recent_toggle_parity"] = int(state.get("recent_toggle_parity") or 0) + 1
+                dumptruck_state.save_state(state, state_path)
                 for q_cur in queries_to_run:
                     enc = urllib.parse.quote(q_cur)
                     g_url = f"https://www.facebook.com/search/posts/?q={enc}"
@@ -1526,7 +1721,11 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
                     gate = _handle_fb_gate(state, url, page_text=txt, context=f"global-search:{q_cur}", state_path=state_path)
                     if gate:
                         return added_leads, gate
+                    recent_on = await _enable_recent_posts_filter(cdp) if use_recent else False
                     raw_posts = await _scroll_and_extract_posts(cdp, scrolls=max(4, scrolls))
+                    for rp in raw_posts:
+                        if rp.get("post_url") and dumptruck_safety.is_looking_for_dumptruck_post(rp.get("post_text", ""), rp.get("group_name", "")):
+                            lf_candidates.append(rp)
                     hits = await _ingest_posts(raw_posts)
                     # Auto-capture newly discovered dump-truck groups from matching posts
                     new_grp_cands = [
@@ -1538,9 +1737,10 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
                         groups, g_add = merge_groups(groups, new_grp_cands)
                         if g_add:
                             save_groups_csv(groups_csv, groups)
-                    print(f"  [Global FB Search '{q_cur}'] Scanned {len(raw_posts)} posts -> +{hits} new >=18 CBM leads.", flush=True)
+                    tag_recent = " [Recent]" if recent_on else ""
+                    print(f"  [Global FB Search '{q_cur}'{tag_recent}] Scanned {len(raw_posts)} posts -> +{hits} new >=18 CBM leads.", flush=True)
 
-            # 2. Scan individual active Public/Joined Facebook Groups (multi-keyword rotation + chronological feed fallback)
+            # 2. Scan individual active Public/Joined Facebook Groups (yield-weighted rotation + multi-keyword + chronological feed)
             active_groups = [
                 g
                 for g in groups
@@ -1551,12 +1751,10 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
                 )
             ]
             if active_groups and max_groups > 0:
-                start_idx = int(state.get("group_scan_index") or 0) % len(active_groups)
-                to_scan = [active_groups[(start_idx + i) % len(active_groups)] for i in range(min(max_groups, len(active_groups)))]
+                to_scan = select_groups_for_scan(active_groups, state, max_groups)
                 term_idx = int(state.get("in_group_term_index") or 0) % len(IN_GROUP_SEARCH_TERMS)
                 rotated_term = IN_GROUP_SEARCH_TERMS[term_idx]
-                state["group_scan_index"] = (start_idx + len(to_scan)) % len(active_groups)
-                if state["group_scan_index"] <= start_idx:
+                if int(state.get("group_scan_index") or 0) < len(to_scan):
                     state["in_group_term_index"] = (term_idx + 1) % len(IN_GROUP_SEARCH_TERMS)
                 dumptruck_state.save_state(state, state_path)
 
@@ -1611,13 +1809,25 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
                             default_group_url=grp.get("Group_URL", ""),
                         )
                         raw_posts.extend(feed_posts)
+                    for rp in raw_posts:
+                        if rp.get("post_url") and dumptruck_safety.is_looking_for_dumptruck_post(rp.get("post_text", ""), rp.get("group_name", "")):
+                            lf_candidates.append(rp)
                     hits = await _ingest_posts(raw_posts, group_row=grp)
+                    streaks = state.setdefault("group_zero_streaks", {})
+                    streaks[gid] = 0 if hits > 0 else int(streaks.get(gid) or 0) + 1
+                    dumptruck_state.save_state(state, state_path)
                     grp["Last_Scanned"] = today
                     prev_hits = int(re.sub(r"[^0-9]", "", grp.get("Matching_Posts_Found") or "0") or 0)
                     grp["Matching_Posts_Found"] = str(prev_hits + hits)
                     save_groups_csv(groups_csv, groups)
                     print(f"  [Group '{grp.get('Group_Name', gid)[:40]}' ({in_group_term})] Scanned {len(raw_posts)} posts -> +{hits} new >=18 CBM leads.", flush=True)
                     await asyncio.sleep(random.uniform(2.0, 4.0))
+
+            # 2b. Mine comments from active "LF / Looking For Dump Truck" posts (direct fleet owners reply there!)
+            if lf_candidates and not stop_reason:
+                mined_comments = await _mine_comments_from_lf_posts(cdp, lf_candidates, max_posts=2)
+                c_hits = await _ingest_posts(mined_comments)
+                print(f"  [LF Comment-Miner] Mined {len(mined_comments)} owner comments from {min(2, len(lf_candidates))} LF posts -> +{c_hits} new >=18 CBM leads.", flush=True)
 
             # 3. Facebook Business Pages Search (commercial fleets with public Message buttons!)
             include_pages = bool(getattr(args, "include_pages", include_global)) and not bool(getattr(args, "no_pages", False))
@@ -1849,11 +2059,21 @@ async def _send_messenger_dm_from_profile_or_thread(
     await asyncio.sleep(0.4)
     await cdp.clear_focused_input()
     await cdp.insert_text_and_enter(dm_text, submit=send)
-    await asyncio.sleep(3.5 if send else 0.5)
 
-    # Strictly capture thread ID from the active URL only (NEVER scrape unrelated Messenger sidebar links!)
-    cur_url = str(await cdp.eval("window.location.href") or "")
-    captured_tid = dumptruck_safety.extract_messenger_thread_id(cur_url) or thread_id
+    # Poll window.location.href up to 6s on live send to capture FB's async /messages/new/ -> /messages/e2ee/t/<id>/ redirect
+    captured_tid = thread_id
+    if send:
+        for _ in range(12):
+            await asyncio.sleep(0.5)
+            cur_url = str(await cdp.eval("window.location.href") or "")
+            found_tid = dumptruck_safety.extract_messenger_thread_id(cur_url)
+            if found_tid:
+                captured_tid = found_tid
+                break
+    else:
+        await asyncio.sleep(0.5)
+        cur_url = str(await cdp.eval("window.location.href") or "")
+        captured_tid = dumptruck_safety.extract_messenger_thread_id(cur_url) or thread_id
     return True, ("sent" if send else "dry_run_filled"), captured_tid
 
 

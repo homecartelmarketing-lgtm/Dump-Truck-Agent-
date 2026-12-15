@@ -186,6 +186,7 @@
         </td>
         <td>
           <span class="badge ${stCls}">${escapeHtml(st)}</span>
+          ${r.Messenger_Thread_ID ? `<a class="badge blue" style="margin-left:4px;text-decoration:none" target="_blank" rel="noopener" href="https://www.facebook.com/messages/t/${escapeHtml(r.Messenger_Thread_ID)}">Open Chat</a>` : ''}
           <div style="font-size:11px;color:var(--muted);margin-top:3px">C: ${escapeHtml(r.Comment_Status || 'Pending')} · DM: ${escapeHtml(r.DM_Status || 'Pending')}</div>
         </td>
       </tr>`;

@@ -92,7 +92,9 @@ _LOOKING_FOR_RE = re.compile(
     re.I,
 )
 _SALE_ONLY_RE = re.compile(
-    r"\b(?:for\s*sale|selling|benta|binebenta|for\s*assume|assume\s*balance|cash\s+or\s+financing)\b",
+    r"\b(?:for\s*sale|selling|benta|binebenta|for\s*assume|assume\s*balance|cash\s+or\s+financing|"
+    r"low\s+down\s*payment|down\s*payment|in[\-\s]?house\s+financing|bank\s+financing|"
+    r"flexible\s+financing|monthly\s+amortization|brand\s+new\s+unit|released\s+through\s+financing|dp\s+only)\b",
     re.I,
 )
 _NON_RENTAL_NOISE_RE = re.compile(
@@ -235,10 +237,11 @@ _GROUP_INCLUDE_RE = re.compile(
     re.I,
 )
 _GROUP_EXCLUDE_RE = re.compile(
-    r"\b(?:lipat[\-\s]?bahay|spare\s*parts|truckspotters?|driver(?:s)?\s*(?:&|and)?\s*helper|"
+    r"(?:\b(?:lipat[\-\s]?bahay|spare\s*parts|all\s+parts|engine\s+parts|truckspotters?|driver(?:s)?\s*(?:&|and)?\s*helper|"
     r"driver\s+hiring|job\s+hiring|urgent\s+hiring|dropside|backload|cargo\s+truck|"
-    r"surplus|bentahan|junk\s*shop|disposal|"
-    r"elf\s+truck|mini\s*dump(?:truck)?|for\s+sale\s*!?\s*$|for\s+sale\s*\(philippines\)|for\s+sale\s+philippines)\b",
+    r"surplus|bentahan|junk\s*shop|disposal|buy\s*(?:n|&|and)\s*sell|trucks?\s+for\s+sale|"
+    r"elf\s+truck|mini\s*dump(?:truck)?|for\s+sale\s+philippines)\b|"
+    r"\bfor\s+sale\s*\(philippines\)|\bfor\s+sale\s*!?\s*$)",
     re.I,
 )
 _GROUP_BOOM_ONLY_RE = re.compile(r"\b(?:boom\s*truck|mobile\s*crane|lowbed|flatbed|self[\-\s]?loading)\b", re.I)
@@ -258,8 +261,11 @@ def is_relevant_dumptruck_group(group_name: str, group_url: str = "") -> tuple[b
     has_heavy = bool(re.search(r"\bheavy\s*equipment\b", blob, re.I))
     if not _GROUP_INCLUDE_RE.search(blob):
         return False, "non-trucking/personal group excluded"
-    if _GROUP_EXCLUDE_RE.search(blob) and not (has_dump and re.search(r"\b(?:rent|rental|hauling|project)\b", blob, re.I)):
-        return False, "non-rental/lipat-bahay/mini-dump/driver-hiring/sale-only group excluded"
+    if _GROUP_EXCLUDE_RE.search(blob):
+        # Never allow dropside/parts/for-sale-only/buy-n-sell groups even if "10 wheeler" appears in name
+        hard_exclude = bool(re.search(r"\b(?:dropside|all\s+parts|spare\s*parts|engine\s+parts|trucks?\s+for\s+sale|buy\s*(?:n|&|and)\s*sell)\b", blob, re.I))
+        if hard_exclude or not (has_dump and re.search(r"\b(?:rent|rental|hauling|project)\b", blob, re.I)):
+            return False, "non-rental/lipat-bahay/mini-dump/driver-hiring/sale-only group excluded"
     if _GROUP_BOOM_ONLY_RE.search(blob) and not (has_dump or has_heavy):
         return False, "boom/crane-only group excluded"
     return True, "relevant dump truck / heavy equipment group"
@@ -269,6 +275,17 @@ _NEGATED_WING_RE = re.compile(
     r"\b(?:not(?:\s+a)?|no|hindi|non[\-\s]?)\s*(?:wing\s*van|wingvan|wing[\-\s]?type|wingtype|wing[\-\s]?body|wingbody|closed\s*van)\b",
     re.I,
 )
+
+
+def is_looking_for_dumptruck_post(text: str, group_name: str = "") -> bool:
+    """True when a post is a genuine 'LF / Looking For' dump-truck rental request (useful for mining owner comments)."""
+    body = (text or "").strip()
+    if not body or is_wing_type_text(body):
+        return False
+    if not _LOOKING_FOR_RE.search(body):
+        return False
+    has_truck = bool(_DUMP_TRUCK_RE.search(body)) or ("dump" in (group_name or "").lower())
+    return has_truck
 
 
 def is_wing_type_text(text: str) -> bool:
