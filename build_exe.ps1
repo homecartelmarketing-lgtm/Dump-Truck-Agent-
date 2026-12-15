@@ -40,6 +40,7 @@ Write-Host "[2/4] Compiling DumpTruckAgent.exe ($ModeFlag)..." -ForegroundColor 
     --hidden-import "websockets.legacy.client" `
     --hidden-import "websockets.asyncio" `
     --hidden-import "websockets.asyncio.client" `
+    --hidden-import "dumptruck_hub_client" `
     dumptruck_app.py
 
 if ($LASTEXITCODE -ne 0) {
@@ -89,6 +90,13 @@ SETUP ON A NEW PC (takes 1 minute):
    - Paced Cold DMs     : 20/day default (set DUMPTRUCK_DAILY_CAP=0 in .env for unlimited)
    - Human Pacing       : 8 AM - 9 PM Manila, ~90-150s delay + 12 min break every 4 DMs
    - Unlimited Replies  : Checks Messenger inbox every 2 cycles & negotiates <= PHP 15,000
+
+OPTIONAL ONLINE RAILWAY DASHBOARD & CLOUD DATABASE SYNC:
+Add these 3 lines to '.env' so all PCs sync leads, groups, live status & errors
+automatically to your hosted Railway Control Tower (and never double-DM):
+      DUMPTRUCK_HUB_URL=https://your-app.up.railway.app
+      DUMPTRUCK_HUB_TOKEN=your-hub-api-token
+      DUMPTRUCK_WORKER_NAME=PC-1
 
 EDITABLE FILES IN THIS FOLDER:
 - rental_spec.txt        : Truck specs (10W >= 18 CBM, no wing type, <= PHP 15,000)

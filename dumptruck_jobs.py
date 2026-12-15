@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import dumptruck_agent
+import dumptruck_hub_client
 import dumptruck_llm
 import dumptruck_lock
 import dumptruck_paths
@@ -49,6 +50,52 @@ def _probe_cdp(port: int) -> tuple[bool, str]:
         return True, str(data.get("Browser") or "online")
     except Exception as exc:
         return False, str(exc)
+
+
+_REMOTE_PAUSE_MARKER = "Remote pause from Railway Hub"
+
+
+def _read_log_tail(base_dir: Path, lines: int = 30) -> str:
+    log_path = Path(base_dir) / "data" / "dumptruck_live.log"
+    if not log_path.exists():
+        return ""
+    try:
+        all_lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        return "\n".join(all_lines[-lines:])
+    except OSError:
+        return ""
+
+
+def _read_loop_phase(base_dir: Path) -> str:
+    p = Path(base_dir) / "data" / "loop_status.json"
+    if not p.exists():
+        return "idle"
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return str(data.get("phase") or "idle")
+    except Exception:
+        return "idle"
+
+
+def _apply_remote_pause(base_dir: Path, remote_pause: bool) -> None:
+    pause_file = Path(base_dir) / "data" / "PAUSE_AUTOMATION"
+    if remote_pause:
+        if not pause_file.exists():
+            pause_file.parent.mkdir(parents=True, exist_ok=True)
+            pause_file.write_text(_REMOTE_PAUSE_MARKER + "\n", encoding="utf-8")
+            log_line("HUB", "Remote PAUSE received from Railway Control Tower.", base_dir=base_dir)
+    else:
+        if pause_file.exists():
+            try:
+                content = pause_file.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                content = ""
+            if content == _REMOTE_PAUSE_MARKER:
+                try:
+                    pause_file.unlink()
+                    log_line("HUB", "Remote RESUME received from Railway Control Tower.", base_dir=base_dir)
+                except OSError:
+                    pass
 
 
 def run_watchdog(base_dir: Path = BASE_DIR, port: int = 9227) -> dict[str, Any]:
@@ -91,6 +138,31 @@ def run_watchdog(base_dir: Path = BASE_DIR, port: int = 9227) -> dict[str, Any]:
     out_path = base_dir / "data" / "watchdog_status.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(snap, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    # Push live PC heartbeat + log tail to Railway Hub (no-op if unconfigured)
+    daily_cap = dumptruck_agent.resolve_daily_cap(base_dir=base_dir)
+    last_err = ""
+    if not cdp_ok:
+        last_err = f"Chrome :{port} offline ({cdp_info[:140]})"
+    elif paused and pause_why and "pause file" not in pause_why.lower():
+        last_err = pause_why
+    hb = dumptruck_hub_client.push_heartbeat(
+        phase=_read_loop_phase(base_dir),
+        cdp_online=cdp_ok,
+        paused=paused,
+        engaged_today=snap["engaged_today"],
+        daily_cap=daily_cap,
+        leads_total=snap["csv_total"],
+        groups_total=snap["groups_total"],
+        last_error=last_err,
+        last_log_tail=_read_log_tail(base_dir, lines=30),
+        clear_error=(cdp_ok and not last_err),
+        base_dir=base_dir,
+    )
+    if isinstance(hb, dict) and "remote_pause" in hb:
+        _apply_remote_pause(base_dir, bool(hb["remote_pause"]))
+        snap["remote_pause"] = bool(hb["remote_pause"])
+
     log_line(
         "WATCHDOG",
         f"cdp_online={cdp_ok} paused={paused} groups={snap['groups_total']} "
@@ -463,6 +535,16 @@ def run_loop(args: argparse.Namespace) -> dict[str, Any]:
     except KeyboardInterrupt:
         summary["stop"] = "interrupted"
         log_line("LOOP", "Continuous loop stopped by user.", base_dir=base_dir)
+    except Exception as exc:
+        summary["stop"] = f"error: {exc}"
+        log_line("LOOP", f"Continuous loop error: {exc}", base_dir=base_dir)
+        dumptruck_hub_client.report_event(
+            level="error",
+            step="loop",
+            error_code="loop_exception",
+            message=str(exc),
+            base_dir=base_dir,
+        )
     return summary
 
 

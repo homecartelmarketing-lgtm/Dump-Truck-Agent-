@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dump Truck Agent — Railway Control Tower</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="login-overlay" class="login-overlay hidden">
+    <form id="login-form" class="login-card">
+      <h1>Dump Truck Control Tower</h1>
+      <p>Sign in with your Railway Hub admin password to monitor all worker PCs, failure logs, and leads.</p>
+      <input type="password" id="login-password" placeholder="Admin password" autocomplete="current-password" required />
+      <button type="submit" class="btn btn-primary">Sign In</button>
+      <div id="login-err" class="login-err hidden"></div>
+    </form>
+  </div>
+
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">DT</div>
+        <div>
+          <h1>Dump Truck Fleet Control Tower</h1>
+          <p class="sub">10W ≥18 CBM · No Wing Type · Target ≤₱15,000 · Hosted Cloud DB (<span id="db-backend">—</span>)</p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <a href="/api/export.csv" class="btn btn-secondary">Export CSV</a>
+        <button type="button" id="btn-refresh" class="btn btn-secondary">Refresh</button>
+        <button type="button" id="btn-theme" class="btn btn-secondary">Theme</button>
+      </div>
+    </header>
+
+    <section class="kpi-grid">
+      <div class="kpi"><span class="kpi-label">Active PCs</span><strong id="kpi-workers" class="mono">0 / 0</strong></div>
+      <div class="kpi"><span class="kpi-label">Total Leads</span><strong id="kpi-leads" class="mono">0</strong></div>
+      <div class="kpi"><span class="kpi-label">Contacted</span><strong id="kpi-contacted" class="mono">0</strong></div>
+      <div class="kpi"><span class="kpi-label">Quoted</span><strong id="kpi-quoted" class="mono">0</strong></div>
+      <div class="kpi kpi-err"><span class="kpi-label">Recent Failures</span><strong id="kpi-errors" class="mono">0</strong></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Worker PCs (Live Fleet Health)</h2>
+          <p class="sub">Real-time heartbeats, Chrome :9227 status, active phase, last error, and remote Pause/Resume</p>
+        </div>
+        <span id="last-sync" class="mono sub">Syncing…</span>
+      </div>
+      <div id="workers-grid" class="workers-grid">
+        <p class="empty">Waiting for first DumpTruckAgent.exe heartbeat… Add DUMPTRUCK_HUB_URL &amp; DUMPTRUCK_HUB_TOKEN in your PC's .env file.</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head wrap">
+        <div>
+          <h2>Failure &amp; Error Diagnostics</h2>
+          <p class="sub">Exact step, error code, operator, and message whenever any PC fails or hits a Facebook gate</p>
+        </div>
+        <div class="toolbar">
+          <select id="filter-worker"><option value="">All PCs</option></select>
+          <button type="button" id="btn-errors-only" class="btn btn-primary">Errors Only</button>
+          <button type="button" id="btn-all-events" class="btn btn-secondary">All Events</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Time (UTC)</th>
+              <th>PC</th>
+              <th>Level / Step</th>
+              <th>Error Code</th>
+              <th>Operator</th>
+              <th>Detail</th>
+            </tr>
+          </thead>
+          <tbody id="events-tbody">
+            <tr><td colspan="6" class="empty">No events recorded yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head wrap">
+        <div>
+          <h2>Combined Dump Truck Leads (<span id="leads-count-sub">0</span>)</h2>
+          <p class="sub">Globally deduplicated across all PCs — with PHP quotes, Best Value badges, and 1-click Open Chat</p>
+        </div>
+        <div class="toolbar">
+          <div class="seg" id="lead-filters">
+            <button type="button" class="seg-btn active" data-st="all">All</button>
+            <button type="button" class="seg-btn" data-st="Quoted">Quoted</button>
+            <button type="button" class="seg-btn" data-st="Contacted">Contacted</button>
+            <button type="button" class="seg-btn" data-st="Pending">Pending</button>
+            <button type="button" class="seg-btn" data-st="Failed">Failed</button>
+          </div>
+          <input type="search" id="lead-search" placeholder="Search operator, group, phone, area…" />
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Operator &amp; Group</th>
+              <th>Truck Spec</th>
+              <th>Location</th>
+              <th>PHP Rates</th>
+              <th>Worker PC</th>
+              <th>Outreach</th>
+            </tr>
+          </thead>
+          <tbody id="leads-tbody">
+            <tr><td colspan="7" class="empty">No synced leads yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast-wrap" class="toast-wrap"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

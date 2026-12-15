@@ -14,6 +14,7 @@ status: active
 Welcome to the **Dump Truck Agent** Obsidian vault (`C:\Users\User\Desktop\Dump Truck Agent\docs`). Open this `docs` folder directly in Obsidian (**Open folder as vault**) to browse the full system map, Graph View, and operational guides.
 
 ## Core Notes
+- [[Railway Hub Deployment Guide]] — 3-minute Railway PostgreSQL + Online Multi-PC Fleet Monitoring & Failure Diagnostics setup guide
 - [[Dump Truck Agent - How It Works]] — Complete overview, Mermaid architecture diagram, Hermes crons, Dashboard `:8789`, and daily operation
 - [[Continuous Loop & Broad Search Plan]] — Approved Safe High-Volume continuous loop (`20/day` or `0` unlimited), 4-channel broad search (Global + Groups + FB Pages + FB Marketplace), and standalone `DumpTruckAgent.exe` architecture
 - [[Execution Log - 2026-12-15]] — Verified implementation, 50/50 tests, live 4-channel broad search results, and rebuilt `DumpTruckAgent-Portable.zip` smoke-test report

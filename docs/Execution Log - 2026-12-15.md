@@ -86,7 +86,13 @@ Implements [[Continuous Loop & Broad Search Plan]] · Vault Home: [[README]].
   - Found **Jun Jhay** (`HOWO 10W`, `09672539802`, direct `Post_URL` captured in *Dumptruck 10 & 12 Wheeler Group*).
 - **Rebuilt Portable Bundles:** `dist/DumpTruckAgent-Portable.zip` (clean template) and `dist/DumpTruckAgent-WithData.zip` (pre-loaded with 8 clean unique leads, 25 clean groups, and Messenger history).
 
-## 5. Next Operational Steps
-1. On the target PC, extract **`DumpTruckAgent-WithData.zip`**, place `.env` next to `DumpTruckAgent.exe`, and double-click `DumpTruckAgent.exe`.
-2. In Chrome `:9227`, click **Join Group** on any Private PH dump truck groups listed in `facebook_groups.csv` for maximum lead flow.
-3. Optional: adjust `DUMPTRUCK_DAILY_CAP` in `.env` (`20` for Safe High-Volume, or `0` for Unlimited on a spare FB account).
+## 5. Phase 3 — Railway Control Tower & Multi-PC Cloud Sync (`16:04–16:15`)
+- Built hosted Railway PostgreSQL Hub (`hub_db.py`, `hub_server.py`, `hub_ui/`, `Dockerfile`, `railway.json`, `requirements-railway.txt`) + offline-first worker sync client (`dumptruck_hub_client.py`) wired into `dumptruck_agent.py`, `dumptruck_jobs.py`, and `dumptruck_app.py`.
+- Supports **1 or multiple PCs**: automatic cloud lead sync on startup/scrape/engage/inbox, global cross-PC phone/profile dedupe claim lock (`/api/sync/claim`), live PC health heartbeats & log tails, structured failure telemetry (`facebook_checkpoint`, `facebook_login_required`, `message_button_not_found`, `loop_exception`), remote Pause/Resume per PC, password-protected dashboard, and 1-click CSV export.
+- **Automated Test Suite:** **`59 passed in 9.74s`** (`tests/test_railway_hub_and_sync.py` verified against live local HTTP server).
+- **Guide:** See [[Railway Hub Deployment Guide]].
+
+## 6. Next Operational Steps
+1. Deploy this GitHub repo to Railway + attach PostgreSQL (3 minutes — see [[Railway Hub Deployment Guide]]).
+2. On each PC running **`DumpTruckAgent.exe`**, add `DUMPTRUCK_HUB_URL`, `DUMPTRUCK_HUB_TOKEN`, and `DUMPTRUCK_WORKER_NAME` to `.env`, then restart `DumpTruckAgent.exe`.
+3. Monitor all PCs, leads, quotes, and failure diagnostics live from your Railway URL on phone or desktop.

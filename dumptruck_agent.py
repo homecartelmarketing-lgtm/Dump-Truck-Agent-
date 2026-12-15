@@ -35,6 +35,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+import dumptruck_hub_client
 import dumptruck_llm
 import dumptruck_lock
 import dumptruck_paths
@@ -476,15 +477,33 @@ def _handle_fb_gate(
     context: str = "",
     state_path: Path = dumptruck_state.DEFAULT_STATE_FILE,
 ) -> str:
+    sp = Path(state_path)
+    base_dir = sp.parent.parent if sp.parent.name.lower() == "data" else sp.parent
     if dumptruck_safety.is_facebook_checkpoint_url(url, page_text=page_text):
         dumptruck_state.set_cooldown(state, minutes=1440, reason="facebook_checkpoint")
         dumptruck_state.save_state(state, state_path)
+        dumptruck_hub_client.report_event(
+            level="critical",
+            step="facebook_gate",
+            error_code="facebook_checkpoint",
+            message=f"Facebook checkpoint/restriction on {context}. Paused 24h — resolve in Chrome :9227.",
+            detail=url,
+            base_dir=base_dir,
+        )
         print(f"  ! STOP: Facebook checkpoint/restriction detected on {context} ({url}).")
         print("    Paused automation for 24h. Resolve manually in Chrome :9227 before resuming (--force).")
         return "checkpoint"
     if dumptruck_safety.is_facebook_login_url(url, page_text=page_text):
         dumptruck_state.set_cooldown(state, minutes=60, reason="facebook_login_required")
         dumptruck_state.save_state(state, state_path)
+        dumptruck_hub_client.report_event(
+            level="critical",
+            step="facebook_gate",
+            error_code="facebook_login_required",
+            message=f"Facebook login required on {context}. Sign in on Chrome :9227.",
+            detail=url,
+            base_dir=base_dir,
+        )
         print(f"  ! STOP: Facebook login required on {context}. Sign in on Chrome :9227 and re-run.")
         return "login_required"
     return ""
@@ -1339,6 +1358,9 @@ async def run_discover_groups(args: argparse.Namespace) -> tuple[int, str]:
 
         merged, newly_added = merge_groups(existing, discovered)
         save_groups_csv(groups_csv, merged)
+        base_dir = _resolve_base_dir(args)
+        if merged:
+            dumptruck_hub_client.push_groups(merged, base_dir=base_dir)
         total_added = seed_added + newly_added
         print(f"[Discover] Complete: +{total_added} new Facebook groups (total {len(merged)} in {groups_csv.name})")
         return total_added, stop_reason
@@ -1873,6 +1895,10 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
                     m_hits = await _ingest_posts(mk_posts)
                     print(f"  [FB Marketplace '{mk_q}'] Checked {len(mk_posts)}/{len(cands)} rental items -> +{m_hits} new >=18 CBM leads.", flush=True)
 
+        if added_leads:
+            dumptruck_hub_client.push_leads(added_leads, base_dir=base_dir)
+        if groups:
+            dumptruck_hub_client.push_groups(groups, base_dir=base_dir)
         print(f"[Search] Finished: +{len(added_leads)} new 18 CBM dump truck leads (total {len(leads)} in {leads_csv.name})")
         return added_leads, stop_reason
 
@@ -2179,9 +2205,21 @@ async def run_engage(args: argparse.Namespace) -> dict[str, Any]:
                 draft = dumptruck_llm.draft_initial_outreach(row, mode=mode, variant_index=v_idx, use_llm=use_llm, backend=backend)
                 post_url = row.get("Post_URL") or ""
                 post_key = _make_post_key(row)
+                op_name = row.get("Operator_Name") or ""
+
+                if send:
+                    allowed, claim_why = dumptruck_hub_client.claim_lead(row, base_dir=base_dir)
+                    if not allowed:
+                        print(f"  [Hub Dedupe] Skipping {op_name}: already claimed ({claim_why})")
+                        row["Outreach_Status"] = "Contacted"
+                        save_leads_csv(leads_csv, leads)
+                        result["skipped"] += 1
+                        continue
 
                 comment_ok = False
                 dm_ok = False
+                comment_err = ""
+                dm_err = ""
                 gate_hit = ""
 
                 # Step 1: Comment under group post
@@ -2200,6 +2238,8 @@ async def run_engage(args: argparse.Namespace) -> dict[str, Any]:
                             dumptruck_state.save_state(state, state_path)
                         ok_c, status_c = await _post_comment_on_current_page(cdp, draft["comment"], send=send)
                         comment_ok = ok_c
+                        if not ok_c:
+                            comment_err = status_c
                         print(f"  [Comment -> {row.get('Operator_Name')}] {status_c}")
                         if send and ok_c:
                             row["Comment_Status"] = "Sent"
@@ -2232,6 +2272,8 @@ async def run_engage(args: argparse.Namespace) -> dict[str, Any]:
                             url, txt = await cdp.page_url_and_text()
                             gate_hit = _handle_fb_gate(state, url, page_text=txt, context=f"dm:{row.get('Operator_Name')}", state_path=state_path)
                         dm_ok = ok_d and not gate_hit
+                        if not dm_ok and not gate_hit:
+                            dm_err = status_d
                         if captured_tid:
                             row["Messenger_Thread_ID"] = captured_tid
                             state.setdefault("thread_to_lead", {})[captured_tid] = row.get("Operator_Name", "")
@@ -2250,11 +2292,32 @@ async def run_engage(args: argparse.Namespace) -> dict[str, Any]:
                         dumptruck_state.record_engage_sent(state, today)
                         save_leads_csv(leads_csv, leads)
                         dumptruck_state.save_state(state, state_path)
+                        dumptruck_hub_client.push_leads([row], base_dir=base_dir)
+                        dumptruck_hub_client.report_event(
+                            level="info",
+                            step="engage",
+                            error_code="",
+                            operator_name=op_name,
+                            message=f"Outreach sent (comment={row.get('Comment_Status')}, dm={row.get('DM_Status')})",
+                            detail=row.get("Messenger_Thread_ID") or row.get("Post_URL") or "",
+                            base_dir=base_dir,
+                        )
                         result["sent"] += 1
                     elif not gate_hit:
                         row["Outreach_Status"] = "Failed"
                         save_leads_csv(leads_csv, leads)
                         dumptruck_state.save_state(state, state_path)
+                        err_code = dm_err or comment_err or "outreach_failed"
+                        dumptruck_hub_client.push_leads([row], base_dir=base_dir)
+                        dumptruck_hub_client.report_event(
+                            level="error",
+                            step="engage",
+                            error_code=err_code,
+                            operator_name=op_name,
+                            message=f"Outreach failed for {op_name}: comment={comment_err or 'n/a'}, dm={dm_err or 'n/a'}",
+                            detail=row.get("Author_Profile_URL") or row.get("Post_URL") or "",
+                            base_dir=base_dir,
+                        )
                         result["skipped"] += 1
                     if gate_hit:
                         result["stop"] = gate_hit
@@ -2555,6 +2618,15 @@ async def run_inbox(args: argparse.Namespace) -> dict[str, Any]:
                 if ev["quote_updated"]:
                     summary["quotes_updated"] += 1
                     save_leads_csv(leads_csv, leads)
+                    dumptruck_hub_client.push_leads([lead], base_dir=base_dir)
+                    dumptruck_hub_client.report_event(
+                        level="info",
+                        step="inbox",
+                        operator_name=lead.get("Operator_Name") or "",
+                        message=f"Quote updated from Messenger ({lead.get('Rate_PHP_Per_Day') or lead.get('Rate_PHP_Per_Trip') or lead.get('Rate_PHP_Per_Month') or 'details'})",
+                        detail=tid,
+                        base_dir=base_dir,
+                    )
 
                 dumptruck_state.append_transcript(
                     state,
@@ -2603,6 +2675,7 @@ async def run_inbox(args: argparse.Namespace) -> dict[str, Any]:
                                 lead.get("Outreach_Status") if lead.get("Outreach_Status") == "Quoted" else "Replied"
                             )
                             save_leads_csv(leads_csv, leads)
+                            dumptruck_hub_client.push_leads([lead], base_dir=base_dir)
                             summary["replied"] += 1
                             print(f"  [Inbox Reply Sent -> {lead['Operator_Name']}] {reply_text[:100]}")
                     else:

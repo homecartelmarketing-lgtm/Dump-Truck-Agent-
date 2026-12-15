@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import dumptruck_agent
+import dumptruck_hub_client
 import dumptruck_jobs
 import dumptruck_llm
 import dumptruck_lock
@@ -332,6 +333,42 @@ def _port_open(host: str, port: int) -> bool:
         return False
 
 
+def _sync_hub_on_startup(app_dir: Path, cdp_port: int) -> None:
+    """Pull cloud leads into local CSV so new PCs never start blank, then push local rows & initial heartbeat."""
+    if not dumptruck_hub_client.is_hub_configured(app_dir):
+        return
+    hub_url, _, worker_name = dumptruck_hub_client.resolve_hub_config(app_dir)
+    print(f"  [OK] Railway Hub sync enabled ({hub_url} | worker={worker_name})")
+    try:
+        leads_csv = app_dir / "dumptruck_shortlist.csv"
+        groups_csv = app_dir / "facebook_groups.csv"
+        local_leads = dumptruck_agent.load_leads_csv(leads_csv)
+        cloud_leads = dumptruck_hub_client.pull_leads(base_dir=app_dir)
+        pulled_new = 0
+        for row in cloud_leads:
+            if dumptruck_agent.merge_lead(local_leads, row):
+                pulled_new += 1
+        if pulled_new:
+            dumptruck_agent.save_leads_csv(leads_csv, local_leads)
+        if local_leads:
+            dumptruck_hub_client.push_leads(local_leads, base_dir=app_dir)
+        local_groups = dumptruck_agent.load_groups_csv(groups_csv)
+        if local_groups:
+            dumptruck_hub_client.push_groups(local_groups, base_dir=app_dir)
+        cdp_ok, _ = dumptruck_jobs._probe_cdp(cdp_port)
+        dumptruck_hub_client.push_heartbeat(
+            phase="starting",
+            cdp_online=cdp_ok,
+            leads_total=len(local_leads),
+            groups_total=len(local_groups),
+            daily_cap=dumptruck_agent.resolve_daily_cap(base_dir=app_dir),
+            base_dir=app_dir,
+        )
+        print(f"  [OK] Cloud DB synced (pulled +{pulled_new} leads, total {len(local_leads)} leads / {len(local_groups)} groups)")
+    except Exception as exc:
+        print(f"  [Warn] Railway Hub startup sync deferred (offline-first): {exc}")
+
+
 def _run_standalone(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="DumpTruckAgent", description="Standalone Dump Truck Agent Desktop App")
     parser.add_argument("--host", default=dumptruck_ui.DEFAULT_HOST)
@@ -373,6 +410,9 @@ def _run_standalone(argv: list[str]) -> int:
                 dumptruck_agent.run_launch(launch_args)
         except Exception as exc:
             print(f"  [Warn] Could not auto-launch Chrome :{args.cdp_port}: {exc}")
+
+    # Sync with Railway Hub PostgreSQL DB if configured (non-blocking, offline-first)
+    _sync_hub_on_startup(app_dir, args.cdp_port)
 
     # If dashboard is already running on :8789, just open browser cleanly instead of failing with WinError 10048
     url = f"http://{args.host}:{args.port}"
