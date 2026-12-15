@@ -1498,7 +1498,16 @@ async def _send_messenger_dm_from_profile_or_thread(
             if isinstance(picked, dict) and picked.get("ok"):
                 await asyncio.sleep(3.0)
                 await _dismiss_fb_scam_modal(cdp)
-                dm_box = await _locate_messenger_composer(cdp)
+                # Guard: confirm the active To:/chat pane actually shows the exact selected recipient before locating composer
+                verify_js = (
+                    "(function(){"
+                    f"var target = {target_json};"
+                    "var main = document.querySelector('div[role=\"main\"]') || document.body;"
+                    "return ((main && main.innerText) || '').toLowerCase().indexOf(target) !== -1;"
+                    "})()"
+                )
+                if await cdp.eval(verify_js):
+                    dm_box = await _locate_messenger_composer(cdp)
 
     if not dm_box.get("ok"):
         return False, "message_button_not_found", thread_id
@@ -1507,23 +1516,11 @@ async def _send_messenger_dm_from_profile_or_thread(
     await asyncio.sleep(0.4)
     await cdp.clear_focused_input()
     await cdp.insert_text_and_enter(dm_text, submit=send)
-    await asyncio.sleep(2.5 if send else 0.5)
+    await asyncio.sleep(3.5 if send else 0.5)
 
+    # Strictly capture thread ID from the active URL only (NEVER scrape unrelated Messenger sidebar links!)
     cur_url = str(await cdp.eval("window.location.href") or "")
     captured_tid = dumptruck_safety.extract_messenger_thread_id(cur_url) or thread_id
-    if not captured_tid:
-        # When DMing from a profile floating chat dock, extract the thread ID from the chat header link if present
-        dock_tid = await cdp.eval(
-            """(function(){
-              var links = Array.prototype.slice.call(document.querySelectorAll('a[href*="/messages/"]'));
-              for (var i = links.length - 1; i >= 0; i--) {
-                var h = links[i].href || '';
-                if (h.indexOf('/messages/t/') !== -1 || h.indexOf('/messages/e2ee/t/') !== -1) return h;
-              }
-              return '';
-            })()"""
-        )
-        captured_tid = dumptruck_safety.extract_messenger_thread_id(str(dock_tid or "")) or ""
     return True, ("sent" if send else "dry_run_filled"), captured_tid
 
 
