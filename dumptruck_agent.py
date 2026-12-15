@@ -918,13 +918,15 @@ async def _extract_posts_from_page(cdp: CDPSession, default_group_name: str = ""
           if (!postUrl && h.indexOf('/search/posts') === -1 && (h.indexOf('/posts/') !== -1 || h.indexOf('/permalink/') !== -1 || h.indexOf('story_fbid=') !== -1)) {
             postUrl = h;
           }
+          if (h.indexOf('set=gm.') !== -1) {
+            var afterGm = h.split('set=gm.')[1] || '';
+            var gmVal = afterGm.split('&')[0].split('/')[0];
+            if (gmVal) pcbId = gmVal;
+          }
           if (!pcbId && h.indexOf('set=pcb.') !== -1) {
             var afterPcb = h.split('set=pcb.')[1] || '';
-            pcbId = afterPcb.split('&')[0].split('/')[0];
-          }
-          if (!pcbId && h.indexOf('set=gm.') !== -1) {
-            var afterGm = h.split('set=gm.')[1] || '';
-            pcbId = afterGm.split('&')[0].split('/')[0];
+            var pcbVal = afterPcb.split('&')[0].split('/')[0];
+            if (pcbVal && pcbVal.indexOf('122') !== 0) pcbId = pcbVal;
           }
           if (!groupUrl && h.indexOf('idorvanity=') !== -1) {
             var afterIdor = h.split('idorvanity=')[1] || '';
@@ -1390,10 +1392,14 @@ async def _send_messenger_dm_from_profile_or_thread(
     state: dict[str, Any] | None = None,
     state_path: Path = dumptruck_state.DEFAULT_STATE_FILE,
     context: str = "dm",
+    operator_name: str = "",
 ) -> tuple[bool, str, str]:
     """Open Facebook Messenger chat strictly via facebook.com (never messenger.com), fill & optionally send.
 
-    If an existing `thread_id` opens without a composer, automatically falls back to `profile_url` -> Message button.
+    3-tier fallback:
+      1. Existing `thread_id` -> `facebook.com/messages/t/<thread_id>`
+      2. `profile_url` -> click `Message` button (Pages & friends)
+      3. `facebook.com/messages/new/` -> exact-name recipient match under `Send message to` (non-friend personal profiles)
     """
     dm_box: dict[str, Any] = {"ok": False}
 
@@ -1430,20 +1436,72 @@ async def _send_messenger_dm_from_profile_or_thread(
           return { ok: false };
         })()"""
         btn = await cdp.eval(click_msg_js)
-        if not isinstance(btn, dict) or not btn.get("ok"):
-            return False, "message_button_not_found", thread_id
-        await cdp.click_point(btn["x"], btn["y"])
-        await asyncio.sleep(3.5)
+        if isinstance(btn, dict) and btn.get("ok"):
+            await cdp.click_point(btn["x"], btn["y"])
+            await asyncio.sleep(3.5)
+            if state is not None:
+                u, t = await cdp.page_url_and_text()
+                gate = _handle_fb_gate(state, u, page_text=t, context=context, state_path=state_path)
+                if gate:
+                    return False, f"gate:{gate}", thread_id
+            await _dismiss_fb_scam_modal(cdp)
+            dm_box = await _locate_messenger_composer(cdp)
+
+    clean_op = (operator_name or "").strip()
+    if not dm_box.get("ok") and clean_op and len(clean_op) >= 4 and clean_op.lower() != "facebook operator":
+        await cdp.navigate("https://www.facebook.com/messages/new/", wait_s=4.5)
         if state is not None:
             u, t = await cdp.page_url_and_text()
             gate = _handle_fb_gate(state, u, page_text=t, context=context, state_path=state_path)
             if gate:
                 return False, f"gate:{gate}", thread_id
-        await _dismiss_fb_scam_modal(cdp)
-        dm_box = await _locate_messenger_composer(cdp)
+        pos: Any = None
+        for _ in range(5):
+            pos = await cdp.eval(
+                """(function(){
+                  var inp = document.querySelector('input[aria-label="Send message to"]');
+                  if (!inp) return { ok: false };
+                  inp.focus();
+                  var r = inp.getBoundingClientRect();
+                  return { ok: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+                })()"""
+            )
+            if isinstance(pos, dict) and pos.get("ok"):
+                break
+            await asyncio.sleep(1.0)
+        if isinstance(pos, dict) and pos.get("ok"):
+            await cdp.click_point(pos["x"], pos["y"])
+            await asyncio.sleep(0.3)
+            await cdp.send("Input.insertText", {"text": clean_op})
+            await asyncio.sleep(3.0)
+            target_json = json.dumps(clean_op.lower())
+            pick_js = (
+                "(function(){"
+                f"var target = {target_json};"
+                "var opts = Array.prototype.slice.call(document.querySelectorAll('div[role=\"option\"], li[role=\"option\"]'));"
+                "for (var i = 0; i < opts.length; i++) {"
+                "  var t = (opts[i].innerText || '').trim();"
+                "  var firstLine = t.split('\\n')[0].trim().toLowerCase();"
+                "  var r = opts[i].getBoundingClientRect();"
+                "  if (r.width > 40 && r.height > 15 && r.height < 120 && firstLine === target) {"
+                "    var inner = opts[i].querySelector('a, div[role=\"button\"], span') || opts[i];"
+                "    opts[i].dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));"
+                "    inner.click();"
+                "    opts[i].click();"
+                "    return { ok: true, txt: firstLine };"
+                "  }"
+                "}"
+                "return { ok: false };"
+                "})()"
+            )
+            picked = await cdp.eval(pick_js)
+            if isinstance(picked, dict) and picked.get("ok"):
+                await asyncio.sleep(3.0)
+                await _dismiss_fb_scam_modal(cdp)
+                dm_box = await _locate_messenger_composer(cdp)
 
     if not dm_box.get("ok"):
-        return False, "messenger_composer_not_found", thread_id
+        return False, "message_button_not_found", thread_id
 
     await cdp.click_point(dm_box["x"], dm_box["y"])
     await asyncio.sleep(0.4)
@@ -1610,6 +1668,7 @@ async def run_engage(args: argparse.Namespace) -> dict[str, Any]:
                             state=state,
                             state_path=state_path,
                             context=f"dm:{row.get('Operator_Name')}",
+                            operator_name=row.get("Operator_Name") or "",
                         )
                         if status_d.startswith("gate:"):
                             gate_hit = status_d.split(":", 1)[1]
@@ -2052,6 +2111,7 @@ async def run_reply(args: argparse.Namespace) -> int:
                 state=state,
                 state_path=state_path,
                 context=f"reply:{target['Operator_Name']}",
+                operator_name=target.get("Operator_Name") or "",
             )
             if st_s.startswith("gate:"):
                 return 2 if "checkpoint" in st_s else 1
