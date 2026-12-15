@@ -114,6 +114,8 @@
             <button type="button" class="btn btn-primary" data-action="drive_live">Run Autopilot LIVE</button>
             <button type="button" class="btn btn-primary" data-action="loop_live">Start Continuous Loop</button>
             <button type="button" class="btn btn-secondary" data-action="inbox_live">Watch Messenger LIVE</button>
+            <button type="button" class="btn btn-secondary" id="btn-retry-failed">Retry Failed Leads</button>
+            <button type="button" class="btn btn-secondary" id="btn-switch-account" title="Clear 24h cooldown & reset today's DM quota after signing into a new FB account">Switch Account / Clear Cooldown</button>
           </div>
 
           <form class="add-group-form" id="add-group-form">
@@ -152,6 +154,7 @@
             <button type="button" class="tab" data-filter="Quoted">Quoted</button>
             <button type="button" class="tab" data-filter="Contacted">Contacted</button>
             <button type="button" class="tab" data-filter="Pending">Pending</button>
+            <button type="button" class="tab" data-filter="Failed">Failed</button>
           </div>
           <input type="search" id="lead-search" class="search-input" placeholder="Search operator, group, location…" />
         </div>

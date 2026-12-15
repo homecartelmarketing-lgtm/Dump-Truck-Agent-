@@ -720,6 +720,51 @@ def save_leads_csv(path: Path, rows: list[dict[str, str]]) -> None:
     _write_csv_atomic(Path(path), LEAD_FIELDS, normalized)
 
 
+def retry_failed_leads(
+    leads_csv: Path = DEFAULT_LEADS_CSV,
+    state_path: Path = dumptruck_state.DEFAULT_STATE_FILE,
+    *,
+    base_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Reset Failed/Restricted leads back to Pending and release ONLY their local + cloud claim locks for retry."""
+    leads_csv = Path(leads_csv)
+    state_path = Path(state_path)
+    root = Path(base_dir) if base_dir else (state_path.parent.parent if state_path.parent.name.lower() == "data" else state_path.parent)
+    leads = load_leads_csv(leads_csv)
+    state = dumptruck_state.load_state(state_path)
+    claimed = state.setdefault("claimed_posts", {})
+
+    protected_statuses = {"Contacted", "Replied", "Quoted", "Booked"}
+    reset_rows: list[dict[str, str]] = []
+    for row in leads:
+        st = (row.get("Outreach_Status") or "").strip()
+        dm_st = (row.get("DM_Status") or "").strip()
+        is_failed = st in ("Failed", "Restricted") or (dm_st == "Restricted" and st not in protected_statuses)
+        if not is_failed:
+            continue
+        row["Outreach_Status"] = "Pending"
+        if (row.get("Comment_Status") or "").strip() != "Sent":
+            row["Comment_Status"] = "Pending"
+        if dm_st != "Sent":
+            row["DM_Status"] = "Pending"
+        pk = _make_post_key(row)
+        if pk in claimed:
+            del claimed[pk]
+        reset_rows.append(row)
+
+    if reset_rows:
+        save_leads_csv(leads_csv, leads)
+        dumptruck_state.save_state(state, state_path)
+
+    cloud_reset = dumptruck_hub_client.release_failed_leads(base_dir=root)
+    return {
+        "ok": True,
+        "reset_count": len(reset_rows),
+        "cloud_reset": cloud_reset,
+        "operators": [r.get("Operator_Name", "") for r in reset_rows],
+    }
+
+
 def _normalize_ph_phone(phone: str) -> str:
     digits = re.sub(r"[^0-9]", "", str(phone or ""))
     if digits.startswith("639") and len(digits) == 12:

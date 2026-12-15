@@ -251,3 +251,36 @@ def test_offline_noop_when_hub_unconfigured(tmp_path: Path, monkeypatch: pytest.
     assert dumptruck_hub_client.pull_leads(base_dir=tmp_path) == []
     allowed, why = dumptruck_hub_client.claim_lead({"Operator_Name": "X"}, base_dir=tmp_path)
     assert allowed is True and why == "local_only"
+
+
+def test_hub_retry_failed_unlocks_claim_for_second_account(live_hub: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for k in ("DUMPTRUCK_HUB_URL", "DUMPTRUCK_HUB_TOKEN", "DUMPTRUCK_WORKER_NAME"):
+        monkeypatch.delenv(k, raising=False)
+
+    pc1 = tmp_path / "pc1"
+    pc2 = tmp_path / "pc2"
+    _write_worker_env(pc1, live_hub["url"], live_hub["api_token"], "PC-1-Acc1")
+    _write_worker_env(pc2, live_hub["url"], live_hub["api_token"], "PC-2-Acc2")
+
+    lead = {
+        "Operator_Name": "Bulacan Hauling",
+        "Author_Profile_URL": "https://www.facebook.com/bulacan.hauling",
+        "Outreach_Status": "Pending",
+    }
+    dumptruck_hub_client.push_leads([lead], base_dir=pc1)
+    # PC-1 claims lead, then fails (e.g. account 1 restricted)
+    ok1, _ = dumptruck_hub_client.claim_lead(lead, base_dir=pc1)
+    assert ok1 is True
+    dumptruck_hub_client.push_leads([{**lead, "Outreach_Status": "Failed", "DM_Status": "Restricted"}], base_dir=pc1)
+
+    # Before retry-failed, PC-2 is blocked by PC-1's claim
+    ok2_before, _ = dumptruck_hub_client.claim_lead(lead, base_dir=pc2)
+    assert ok2_before is False
+
+    # Worker / Admin triggers retry-failed -> unlocks Failed lead back to Pending & clears claim
+    n_reset = dumptruck_hub_client.release_failed_leads(base_dir=pc2)
+    assert n_reset == 1
+
+    # Now PC-2 (Account 2) CAN claim and message it!
+    ok2_after, _ = dumptruck_hub_client.claim_lead(lead, base_dir=pc2)
+    assert ok2_after is True

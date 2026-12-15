@@ -309,7 +309,12 @@
       : '<p class="empty-msg">Run setup_dumptruck_crons.ps1 to register automated schedules.</p>';
 
     const c = st.lead_counts || {};
-    $('leads-sub').textContent = `${st.leads_total || 0} leads · Quoted: ${c.Quoted || 0} · Contacted: ${c.Contacted || 0} · Pending: ${c.Pending || 0}`;
+    const failedCount = (c.Failed || 0) + (c.Restricted || 0);
+    $('leads-sub').textContent = `${st.leads_total || 0} leads · Quoted: ${c.Quoted || 0} · Contacted: ${c.Contacted || 0} · Pending: ${c.Pending || 0}${failedCount ? ` · Failed: ${failedCount}` : ''}`;
+    const btnRetry = $('btn-retry-failed');
+    if (btnRetry) {
+      btnRetry.textContent = failedCount ? `Retry Failed Leads (${failedCount})` : 'Retry Failed Leads';
+    }
     $('groups-sub').textContent = `${st.groups_total || 0} total (${st.groups_active || 0} active)`;
 
     renderLeads(st.leads);
@@ -339,6 +344,33 @@
         showToast(err.message, true);
       }
     });
+
+    if ($('btn-retry-failed')) {
+      $('btn-retry-failed').addEventListener('click', async () => {
+        try {
+          const res = await apiPost('/api/leads/retry-failed');
+          showToast(res.message);
+          refresh();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+    }
+
+    if ($('btn-switch-account')) {
+      $('btn-switch-account').addEventListener('click', async () => {
+        if (!window.confirm('Clear 24h Facebook cooldown and reset today\'s DM quota for a newly signed-in Facebook account?')) {
+          return;
+        }
+        try {
+          const res = await apiPost('/api/account/clear-cooldown', { reset_daily_quota: true, unpause: true });
+          showToast(res.message);
+          refresh();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+    }
 
     document.querySelectorAll('[data-action]').forEach((btn) => {
       btn.addEventListener('click', async () => {

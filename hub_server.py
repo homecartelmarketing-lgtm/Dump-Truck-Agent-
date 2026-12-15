@@ -287,6 +287,22 @@ def create_hub_server(
                 self._send_json({"ok": True})
                 return
 
+            if path == "/api/sync/retry-failed":
+                if not self._check_worker_auth():
+                    return
+                actor = str(body.get("worker_name") or "worker")
+                n = store.retry_failed_leads(actor=actor)
+                self._send_json({"ok": True, "reset_count": n})
+                return
+
+            if path == "/api/leads/retry-failed":
+                if not self._is_admin_authed():
+                    self._send_json({"ok": False, "error": "Authentication required"}, status=HTTPStatus.UNAUTHORIZED)
+                    return
+                n = store.retry_failed_leads(actor="admin")
+                self._send_json({"ok": True, "reset_count": n, "message": f"Reset {n} failed lead(s) back to Pending."})
+                return
+
             # Admin remote worker pause/resume
             if path == "/api/workers/pause":
                 if not self._is_admin_authed():

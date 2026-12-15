@@ -439,6 +439,39 @@ def create_server(
                 self._send_json({"ok": ok_cd, "message": msg_cd}, status=HTTPStatus.OK if ok_cd else HTTPStatus.CONFLICT)
                 return
 
+            if path == "/api/leads/retry-failed":
+                res_rf = dumptruck_agent.retry_failed_leads(
+                    leads_csv=root / "dumptruck_shortlist.csv",
+                    state_path=root / "data" / "dumptruck_state.json",
+                    base_dir=root,
+                )
+                n_loc = int(res_rf.get("reset_count") or 0)
+                n_cld = int(res_rf.get("cloud_reset") or 0)
+                msg = (
+                    f"Reset {n_loc} failed lead(s) back to Pending"
+                    + (f" (+{n_cld} unlocked in Railway Hub)" if n_cld else "")
+                    if (n_loc or n_cld)
+                    else "No Failed or Restricted leads to retry."
+                )
+                dumptruck_jobs.log_line("UI", msg, base_dir=root)
+                self._send_json({**res_rf, "message": msg})
+                return
+
+            if path == "/api/account/clear-cooldown":
+                st_path = root / "data" / "dumptruck_state.json"
+                st = dumptruck_state.load_state(st_path)
+                dumptruck_state.clear_cooldown_safe(st, force=True)
+                if body.get("reset_daily_quota", True):
+                    today = datetime.date.today().isoformat()
+                    st.setdefault("engage_counts_by_day", {})[today] = 0
+                dumptruck_state.save_state(st, st_path)
+                if body.get("unpause", True):
+                    (root / "data" / "PAUSE_AUTOMATION").unlink(missing_ok=True)
+                msg = "Account switch ready: 24h cooldown cleared & today's quota reset to 0 for the new Facebook account."
+                dumptruck_jobs.log_line("UI", msg, base_dir=root)
+                self._send_json({"ok": True, "message": msg})
+                return
+
             if path == "/api/action":
                 action = str(body.get("action") or "").strip()
                 ok_a, msg_a = _spawn_action(root, action)

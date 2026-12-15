@@ -134,3 +134,72 @@ def test_dashboard_state_and_endpoints(tmp_path: Path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_retry_failed_leads_and_switch_account_cooldown(tmp_path: Path):
+    import datetime
+    import dumptruck_agent
+    import dumptruck_state
+    import dumptruck_ui
+
+    dumptruck_agent.save_groups_csv(tmp_path / "facebook_groups.csv", [])
+    dumptruck_agent.save_leads_csv(
+        tmp_path / "dumptruck_shortlist.csv",
+        [
+            {
+                "Rank": "1",
+                "Operator_Name": "Failed Op",
+                "Post_URL": "https://www.facebook.com/groups/1/posts/101/",
+                "Outreach_Status": "Failed",
+                "Comment_Status": "Pending",
+                "DM_Status": "Restricted",
+            },
+            {
+                "Rank": "2",
+                "Operator_Name": "Contacted Op",
+                "Post_URL": "https://www.facebook.com/groups/1/posts/202/",
+                "Outreach_Status": "Contacted",
+                "Comment_Status": "Sent",
+                "DM_Status": "Sent",
+            },
+        ],
+    )
+    st_path = tmp_path / "data" / "dumptruck_state.json"
+    st = dumptruck_state.load_state(st_path)
+    dumptruck_state.claim_post_engagement(st, "https://www.facebook.com/groups/1/posts/101", "dm")
+    dumptruck_state.claim_post_engagement(st, "https://www.facebook.com/groups/1/posts/202", "dm")
+    dumptruck_state.set_cooldown(st, minutes=1440, reason="facebook_checkpoint")
+    dumptruck_state.record_engage_sent(st, datetime.date.today().isoformat())
+    dumptruck_state.save_state(st, st_path)
+
+    ui_dir = tmp_path / "ui"
+    ui_dir.mkdir(parents=True, exist_ok=True)
+    (ui_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+
+    server = dumptruck_ui.create_server(host="127.0.0.1", port=0, base_dir=tmp_path, ui_dir=ui_dir)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        # 1. Retry Failed resets ONLY Failed Op & releases ONLY its claim
+        code, res = _http_json(f"http://127.0.0.1:{port}/api/leads/retry-failed", method="POST", payload={})
+        assert code == 200 and res["ok"] is True and res["reset_count"] == 1
+        leads = dumptruck_agent.load_leads_csv(tmp_path / "dumptruck_shortlist.csv")
+        assert leads[0]["Outreach_Status"] == "Pending"
+        assert leads[0]["DM_Status"] == "Pending"
+        assert leads[1]["Outreach_Status"] == "Contacted"
+
+        st_after = dumptruck_state.load_state(st_path)
+        assert not dumptruck_state.is_post_claimed(st_after, "https://www.facebook.com/groups/1/posts/101", "dm")
+        assert dumptruck_state.is_post_claimed(st_after, "https://www.facebook.com/groups/1/posts/202", "dm")
+
+        # 2. Switch Account clears 24h protected checkpoint lock and resets today's DM quota
+        code2, res2 = _http_json(f"http://127.0.0.1:{port}/api/account/clear-cooldown", method="POST", payload={})
+        assert code2 == 200 and res2["ok"] is True
+        st_final = dumptruck_state.load_state(st_path)
+        cd_active, _ = dumptruck_state.is_cooldown_active(st_final)
+        assert cd_active is False
+        assert dumptruck_state.daily_engage_count(st_final, datetime.date.today().isoformat()) == 0
+    finally:
+        server.shutdown()
+        server.server_close()

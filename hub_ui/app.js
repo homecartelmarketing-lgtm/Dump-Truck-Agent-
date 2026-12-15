@@ -184,6 +184,10 @@
       $('kpi-contacted').textContent = String((state.lead_counts || {}).Contacted || 0);
       $('kpi-quoted').textContent = String((state.lead_counts || {}).Quoted || 0);
       $('kpi-errors').textContent = String(state.errors_recent || 0);
+      const fCnt = ((state.lead_counts || {}).Failed || 0) + ((state.lead_counts || {}).Restricted || 0);
+      if ($('btn-retry-failed')) {
+        $('btn-retry-failed').textContent = fCnt ? `Retry Failed (${fCnt})` : 'Retry Failed Leads';
+      }
       $('last-sync').textContent = `Updated ${(state.generated_at || '').replace('T', ' ').slice(11, 19)} UTC`;
       syncWorkerDropdown(state.workers);
       renderWorkers(state.workers);
@@ -203,6 +207,17 @@
       localStorage.setItem('dt_hub_theme', next);
     };
     $('btn-refresh').onclick = () => refresh();
+    if ($('btn-retry-failed')) {
+      $('btn-retry-failed').onclick = async () => {
+        try {
+          const res = await api('/api/leads/retry-failed', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+          alert(res.message || `Reset ${res.reset_count || 0} failed lead(s) to Pending.`);
+          refresh();
+        } catch (err) {
+          alert(err.message);
+        }
+      };
+    }
     $('btn-errors-only').onclick = () => {
       errorsOnly = true;
       $('btn-errors-only').className = 'btn btn-primary';

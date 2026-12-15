@@ -669,6 +669,54 @@ class HubDB:
 
     # ---------- Error & Activity Telemetry Events ----------
 
+    def retry_failed_leads(self, actor: str = "admin") -> int:
+        """Reset Failed/Restricted leads back to Pending and release their global claim lock for retry by another account/PC."""
+        now = _utc_now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = self._query_all(
+                    conn,
+                    """
+                    SELECT id FROM leads
+                    WHERE outreach_status IN ('Failed', 'Restricted')
+                       OR (dm_status = 'Restricted' AND outreach_status NOT IN ('Contacted', 'Replied', 'Quoted', 'Booked'))
+                    """,
+                )
+                count = len(rows)
+                if count:
+                    self._exec(
+                        conn,
+                        """
+                        UPDATE leads SET
+                            outreach_status = 'Pending',
+                            dm_status = CASE WHEN dm_status = 'Sent' THEN 'Sent' ELSE 'Pending' END,
+                            comment_status = CASE WHEN comment_status = 'Sent' THEN 'Sent' ELSE 'Pending' END,
+                            claimed_by_worker = '',
+                            claimed_at = '',
+                            updated_at = ?
+                        WHERE outreach_status IN ('Failed', 'Restricted')
+                           OR (dm_status = 'Restricted' AND outreach_status NOT IN ('Contacted', 'Replied', 'Quoted', 'Booked'))
+                        """,
+                        (now,),
+                    )
+                    self._exec(
+                        conn,
+                        """
+                        INSERT INTO events (worker_name, level, step, error_code, operator_name, message, detail, created_at)
+                        VALUES (?, 'info', 'retry_failed', '', '', ?, '', ?)
+                        """,
+                        (
+                            str(actor or "admin")[:80],
+                            f"Reset {count} failed/restricted lead(s) to Pending and released claim locks for retry",
+                            now,
+                        ),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+        return count
+
     def record_event(self, payload: dict[str, Any]) -> None:
         now = _utc_now_iso()
         worker = str(payload.get("worker_name") or "worker").strip()[:80]

@@ -173,6 +173,23 @@ def claim_lead(lead: dict[str, Any], *, base_dir: Path | None = None) -> tuple[b
     return allowed, why
 
 
+def release_failed_leads(*, base_dir: Path | None = None) -> int:
+    """Ask Railway Hub to reset Failed/Restricted leads back to Pending and unlock their claims for retry."""
+    url, token, worker = resolve_hub_config(base_dir)
+    if not url or not token:
+        return 0
+    res = _request_json(
+        "POST",
+        "/api/sync/retry-failed",
+        {"worker_name": worker},
+        base_dir=base_dir,
+        timeout=8.0,
+    )
+    if isinstance(res, dict) and res.get("ok"):
+        return int(res.get("reset_count") or 0)
+    return 0
+
+
 def report_event(
     *,
     level: str = "info",
