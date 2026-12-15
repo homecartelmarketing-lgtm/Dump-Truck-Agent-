@@ -167,3 +167,31 @@ def test_loop_stops_cleanly_when_paused_and_dashboard_shows_unlimited(tmp_path: 
     monkeypatch.delenv("DUMPTRUCK_DAILY_CAP", raising=False)
     ui_state = dumptruck_ui.build_dashboard_state(base_dir=tmp_path, hermes_profile_dir=tmp_path / "no-hermes", probe_cdp=False)
     assert ui_state["daily_cap"] == 0
+
+
+def test_cdp_session_auto_accepts_leave_site_beforeunload_dialog():
+    import asyncio
+    import json
+    import dumptruck_agent
+
+    class FakeWS:
+        def __init__(self):
+            self.sent = []
+            self._queue = [
+                json.dumps({"method": "Page.javascriptDialogOpening", "params": {"type": "beforeunload", "message": ""}}),
+                json.dumps({"id": 1, "result": {"frameId": "main"}}),
+            ]
+
+        async def send(self, msg: str):
+            self.sent.append(json.loads(msg))
+
+        async def recv(self) -> str:
+            return self._queue.pop(0)
+
+    cdp = dumptruck_agent.CDPSession("ws://fake")
+    cdp.ws = FakeWS()
+    res = asyncio.run(cdp.send("Page.navigate", {"url": "https://www.facebook.com/"}))
+    assert res == {"frameId": "main"}
+    dialog_calls = [m for m in cdp.ws.sent if m.get("method") == "Page.handleJavaScriptDialog"]
+    assert len(dialog_calls) == 1
+    assert dialog_calls[0]["params"] == {"accept": True}

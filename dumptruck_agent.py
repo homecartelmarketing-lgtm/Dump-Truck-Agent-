@@ -315,6 +315,27 @@ class CDPSession:
         self.ws = await websockets.connect(self.ws_url, max_size=50 * 1024 * 1024)
         await self.send("Page.enable")
         await self.send("DOM.enable")
+        # Prevent Facebook's beforeunload ("Leave site? Changes you made may not be saved.") from freezing navigation
+        try:
+            await self.send(
+                "Page.addScriptToEvaluateOnNewDocument",
+                {
+                    "source": (
+                        "(function(){"
+                        "var orig = window.addEventListener;"
+                        "window.addEventListener = function(t, l, o){ if (t === 'beforeunload') return; return orig.call(this, t, l, o); };"
+                        "Object.defineProperty(window, 'onbeforeunload', { get: function(){ return null; }, set: function(){}, configurable: true });"
+                        "})();"
+                    )
+                },
+            )
+        except Exception:
+            pass
+        # Dismiss any stale Leave-site dialog already blocking the tab
+        try:
+            await self.send("Page.handleJavaScriptDialog", {"accept": True})
+        except Exception:
+            pass
         return self
 
     async def __aexit__(self, exc_type, exc, tb):
@@ -329,6 +350,19 @@ class CDPSession:
         while True:
             raw = await asyncio.wait_for(self.ws.recv(), timeout=30.0)
             data = json.loads(raw)
+            if data.get("method") == "Page.javascriptDialogOpening":
+                # Auto-accept Chrome's native "Leave site?" / beforeunload dialog so automation never hangs
+                self._mid += 1
+                await self.ws.send(
+                    json.dumps(
+                        {
+                            "id": self._mid,
+                            "method": "Page.handleJavaScriptDialog",
+                            "params": {"accept": True},
+                        }
+                    )
+                )
+                continue
             if data.get("id") == cid:
                 if "error" in data:
                     raise RuntimeError(f"CDP error {method}: {data['error']}")
@@ -346,8 +380,18 @@ class CDPSession:
     async def navigate(self, url: str, wait_s: float = 3.5) -> str:
         if not dumptruck_safety.is_allowed_facebook_url(url):
             raise ValueError(f"Blocked non-Facebook URL navigation: {url}")
+        try:
+            await self.send("Runtime.evaluate", {"expression": "window.onbeforeunload = null; true;"})
+        except Exception:
+            pass
         await self.send("Page.navigate", {"url": url})
-        await asyncio.sleep(wait_s)
+        # Wait briefly and accept any late beforeunload prompt if Chrome still popped one
+        await asyncio.sleep(0.4)
+        try:
+            await self.send("Page.handleJavaScriptDialog", {"accept": True})
+        except Exception:
+            pass
+        await asyncio.sleep(max(0.1, wait_s - 0.4))
         return str(await self.eval("window.location.href") or "")
 
     async def page_url_and_text(self) -> tuple[str, str]:
