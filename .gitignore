@@ -16,6 +16,11 @@ data/
 # Superpowers inline execution scratch
 .superpowers/
 
+# PyInstaller build artifacts
+build/
+dist/
+*.spec
+
 # OS files
 Thumbs.db
 .DS_Store

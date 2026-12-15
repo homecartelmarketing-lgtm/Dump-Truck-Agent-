@@ -13,10 +13,11 @@ from typing import Any
 import dumptruck_agent
 import dumptruck_llm
 import dumptruck_lock
+import dumptruck_paths
 import dumptruck_safety
 import dumptruck_state
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = dumptruck_paths.get_app_dir()
 
 SEARCH_KEYWORDS = [
     "18cbm dump truck for rent",

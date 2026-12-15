@@ -28,12 +28,13 @@ from typing import Any
 import dumptruck_agent
 import dumptruck_jobs
 import dumptruck_lock
+import dumptruck_paths
 import dumptruck_proxy
 import dumptruck_safety
 import dumptruck_state
 
-BASE_DIR = Path(__file__).resolve().parent
-UI_DIR = BASE_DIR / "ui"
+BASE_DIR = dumptruck_paths.get_app_dir()
+UI_DIR = dumptruck_paths.get_ui_dir(BASE_DIR)
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8789
 DEFAULT_DAILY_CAP = 5
@@ -230,6 +231,16 @@ def build_dashboard_state(
     playbook = _parse_playbook_sections(base_dir / "docs" / "learned_playbook.md")
     logs = _read_log_tail(base_dir / "data" / "dumptruck_live.log", max_lines=80)
     hermes_ok, hb_age, jobs = _read_hermes_jobs(profile_dir)
+    scheduler_mode = "hermes" if (hermes_ok or jobs) else "none"
+    builtin_sched = _read_json_file(base_dir / "data" / "builtin_scheduler.json")
+    if isinstance(builtin_sched, dict) and builtin_sched.get("jobs"):
+        bt_hb = float(builtin_sched.get("heartbeat_ts") or 0.0)
+        bt_alive = (time.time() - bt_hb) < 180.0
+        if bt_alive and not hermes_ok:
+            hermes_ok = True
+            hb_age = f"{int(max(0, time.time() - bt_hb))}s ago"
+            jobs = list(builtin_sched.get("jobs") or [])
+            scheduler_mode = "builtin"
 
     proxy_raw = dumptruck_proxy.resolve_proxy_url(base_dir=base_dir)
     proxy_display = "Direct"
@@ -253,6 +264,7 @@ def build_dashboard_state(
         "cdp_info": cdp_info,
         "hermes_online": hermes_ok,
         "hermes_heartbeat": hb_age,
+        "scheduler_mode": scheduler_mode,
         "jobs": jobs,
         "proxy_display": proxy_display,
         "paused": paused,
@@ -278,9 +290,6 @@ def build_dashboard_state(
 
 
 def _spawn_action(base_dir: Path, action: str) -> tuple[bool, str]:
-    py = base_dir / ".venv" / "Scripts" / "python.exe"
-    exe = str(py) if py.exists() else sys.executable
-
     if action in ("drive_live", "inbox_live"):
         st = dumptruck_state.load_state(base_dir / "data" / "dumptruck_state.json")
         paused, why = dumptruck_safety.is_automation_paused(base_dir, st)
@@ -288,14 +297,14 @@ def _spawn_action(base_dir: Path, action: str) -> tuple[bool, str]:
             return False, f"Cannot run '{action}' while paused ({why}). Click Resume Sends first!"
 
     cmd_map: dict[str, list[str]] = {
-        "launch": [exe, str(base_dir / "dumptruck_agent.py"), "launch"],
-        "discover": [exe, str(base_dir / "dumptruck_jobs.py"), "discover", "--max-queries", "4", "--scrolls", "3"],
-        "search": [exe, str(base_dir / "dumptruck_jobs.py"), "harvest", "--max-groups", "5", "--scrolls", "3"],
-        "drive_dry": [exe, str(base_dir / "dumptruck_jobs.py"), "drive"],
-        "drive_live": [exe, str(base_dir / "dumptruck_jobs.py"), "drive", "--send"],
-        "inbox_dry": [exe, str(base_dir / "dumptruck_agent.py"), "inbox", "--limit", "15"],
-        "inbox_live": [exe, str(base_dir / "dumptruck_jobs.py"), "watch", "--limit", "15", "--max-replies", "6", "--send"],
-        "watchdog": [exe, str(base_dir / "dumptruck_jobs.py"), "watchdog"],
+        "launch": dumptruck_paths.build_subcommand("agent", ["launch"], base_dir=base_dir),
+        "discover": dumptruck_paths.build_subcommand("jobs", ["discover", "--max-queries", "4", "--scrolls", "3"], base_dir=base_dir),
+        "search": dumptruck_paths.build_subcommand("jobs", ["harvest", "--max-groups", "5", "--scrolls", "3"], base_dir=base_dir),
+        "drive_dry": dumptruck_paths.build_subcommand("jobs", ["drive"], base_dir=base_dir),
+        "drive_live": dumptruck_paths.build_subcommand("jobs", ["drive", "--send"], base_dir=base_dir),
+        "inbox_dry": dumptruck_paths.build_subcommand("agent", ["inbox", "--limit", "15"], base_dir=base_dir),
+        "inbox_live": dumptruck_paths.build_subcommand("jobs", ["watch", "--limit", "15", "--max-replies", "6", "--send"], base_dir=base_dir),
+        "watchdog": dumptruck_paths.build_subcommand("jobs", ["watchdog"], base_dir=base_dir),
     }
     cmd = cmd_map.get(action)
     if not cmd:

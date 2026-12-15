@@ -9,7 +9,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-BASE_DIR = Path(__file__).resolve().parent
+import dumptruck_paths
+
+BASE_DIR = dumptruck_paths.get_app_dir()
 DEFAULT_STATE_FILE = BASE_DIR / "data" / "dumptruck_state.json"
 PROTECTED_COOLDOWN_REASONS = ("facebook_checkpoint", "facebook_account_restricted")
 

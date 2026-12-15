@@ -236,8 +236,9 @@
     $('val-chrome').textContent = st.cdp_online ? 'Online' : 'Offline';
 
     const pHermes = $('pill-hermes');
+    const isBuiltin = st.scheduler_mode === 'builtin';
     pHermes.className = 'pill ' + (st.hermes_online ? 'ok' : 'warn');
-    $('val-hermes').textContent = st.hermes_online ? 'Running' : 'Idle';
+    $('val-hermes').textContent = isBuiltin ? 'Built-in' : (st.hermes_online ? 'Running' : 'Idle');
 
     $('val-groups').textContent = String(st.groups_total || 0);
     $('val-quota').textContent = `${st.engaged_today || 0} / ${st.daily_cap || 5}`;
@@ -290,8 +291,10 @@
 
     const jobs = st.jobs || [];
     $('schedule-summary').textContent = jobs.length
-      ? `${jobs.length} Hermes cron jobs active on profile 'dump-truck-agent'`
-      : 'No Hermes crons registered yet — run setup_dumptruck_crons.ps1';
+      ? (isBuiltin
+          ? `${jobs.length} built-in scheduled jobs active (Standalone EXE)`
+          : `${jobs.length} Hermes cron jobs active on profile 'dump-truck-agent'`)
+      : 'No scheduled jobs active yet — launch DumpTruckAgent.exe or run setup_dumptruck_crons.ps1';
     $('schedule-list').innerHTML = jobs.length
       ? jobs.map((j) => `<div class="job-row">
           <div><strong>${escapeHtml(j.label)}</strong><small>${escapeHtml(j.description || j.schedule)}</small></div>

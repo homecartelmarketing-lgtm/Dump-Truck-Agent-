@@ -13,6 +13,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+import dumptruck_paths
 from dumptruck_safety import (
     heuristic_screen_post,
     is_wing_type_text,
@@ -21,7 +22,7 @@ from dumptruck_safety import (
     validate_outbound_reply,
 )
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = dumptruck_paths.get_app_dir()
 DEFAULT_SPEC_FILE = BASE_DIR / "rental_spec.txt"
 DEFAULT_TEMPLATE_FILE = BASE_DIR / "inquiry_template.txt"
 DEFAULT_QWEN_MODEL = os.environ.get("DUMPTRUCK_QWEN_MODEL", "qwen3.8-flash")

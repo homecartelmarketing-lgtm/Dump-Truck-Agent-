@@ -22,7 +22,9 @@ import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent
+import dumptruck_paths
+
+BASE_DIR = dumptruck_paths.get_app_dir()
 DATA_DIR = BASE_DIR / "data"
 BRIDGE_STATE_FILE = DATA_DIR / "proxy_bridge.json"
 DEFAULT_BRIDGE_HOST = "127.0.0.1"
@@ -178,20 +180,27 @@ def _terminate_pid(pid: int) -> None:
 
 
 def _spawn_detached_bridge(port: int, base_dir: Path) -> None:
-    exe = Path(sys.executable)
-    if sys.platform == "win32":
-        pythonw = exe.with_name("pythonw.exe")
-        if pythonw.exists():
-            exe = pythonw
-    cmd = [
-        str(exe),
-        str(Path(__file__).resolve()),
-        "serve",
-        "--port",
-        str(port),
-        "--base-dir",
-        str(base_dir),
-    ]
+    if dumptruck_paths.is_frozen():
+        cmd = dumptruck_paths.build_subcommand(
+            "proxy",
+            ["serve", "--port", str(port), "--base-dir", str(base_dir)],
+            base_dir=base_dir,
+        )
+    else:
+        exe = Path(sys.executable)
+        if sys.platform == "win32":
+            pythonw = exe.with_name("pythonw.exe")
+            if pythonw.exists():
+                exe = pythonw
+        cmd = [
+            str(exe),
+            str(Path(__file__).resolve()),
+            "serve",
+            "--port",
+            str(port),
+            "--base-dir",
+            str(base_dir),
+        ]
     kwargs: dict = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,

@@ -37,6 +37,7 @@ from typing import Any
 
 import dumptruck_llm
 import dumptruck_lock
+import dumptruck_paths
 import dumptruck_proxy
 import dumptruck_safety
 import dumptruck_state
@@ -47,7 +48,7 @@ except ImportError:
     print("ERROR: Missing `websockets` package. Run via run_agent.bat or `pip install websockets`.", file=sys.stderr)
     sys.exit(1)
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = dumptruck_paths.get_app_dir()
 DEFAULT_GROUPS_TXT = BASE_DIR / "groups.txt"
 DEFAULT_GROUPS_CSV = BASE_DIR / "facebook_groups.csv"
 DEFAULT_LEADS_CSV = BASE_DIR / "dumptruck_shortlist.csv"

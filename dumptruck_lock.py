@@ -10,7 +10,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-BASE_DIR = Path(__file__).resolve().parent
+import dumptruck_paths
+
+BASE_DIR = dumptruck_paths.get_app_dir()
 DEFAULT_LOCK_FILE = BASE_DIR / "data" / "facebook_9227.lock"
 DEFAULT_STALE_SECONDS = 20 * 60
 
