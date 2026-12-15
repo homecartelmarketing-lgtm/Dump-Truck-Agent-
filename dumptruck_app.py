@@ -114,11 +114,13 @@ class BuiltinScheduler:
         },
     )
 
-    def __init__(self, base_dir: Path, port: int = dumptruck_agent.DEFAULT_PORT) -> None:
+    def __init__(self, base_dir: Path, port: int = dumptruck_agent.DEFAULT_PORT, continuous: bool = False) -> None:
         self.base_dir = Path(base_dir)
         self.port = int(port)
+        self.continuous = bool(continuous)
         self._stop_evt = threading.Event()
         self._thread: threading.Thread | None = None
+        self._loop_proc: subprocess.Popen | None = None
         self._state: dict[str, dict[str, str]] = {}
         now = datetime.datetime.now(MANILA_TZ)
         for spec in self.JOB_SPECS:
@@ -126,7 +128,7 @@ class BuiltinScheduler:
             self._state[jid] = {
                 "next_run_at": compute_next_run(jid, now).isoformat(),
                 "last_run_at": "",
-                "last_status": "scheduled",
+                "last_status": "continuous" if self.continuous else "scheduled",
             }
         self._fired_slots: set[tuple[str, str]] = set()
 
@@ -180,13 +182,13 @@ class BuiltinScheduler:
         if job_id == "dumptruck-autopilot":
             cmd = dumptruck_paths.build_subcommand(
                 "jobs",
-                ["drive", "--send", "--min-pending", "5", "--batch", "2", "--daily-cap", "5", "--delay", "45"],
+                ["drive", "--send", "--min-pending", "5", "--always-harvest", "--batch", "2"],
                 base_dir=self.base_dir,
             )
         elif job_id == "dumptruck-inbox-watch":
             cmd = dumptruck_paths.build_subcommand(
                 "jobs",
-                ["watch", "--limit", "15", "--max-replies", "6", "--send"],
+                ["watch", "--limit", "15", "--max-replies", "8", "--send"],
                 base_dir=self.base_dir,
             )
         else:
@@ -211,10 +213,55 @@ class BuiltinScheduler:
         finally:
             log_fh.close()
 
+    def _ensure_continuous_loop(self) -> None:
+        if not self.continuous:
+            return
+        if self._loop_proc is not None and self._loop_proc.poll() is None:
+            return
+        paused, _ = dumptruck_safety.is_automation_paused(
+            self.base_dir, dumptruck_state.load_state(self.base_dir / "data" / "dumptruck_state.json")
+        )
+        if paused:
+            return
+        rest_raw = dumptruck_agent._read_env_setting("DUMPTRUCK_LOOP_REST_SEC", "90", base_dir=self.base_dir)
+        cmd = dumptruck_paths.build_subcommand(
+            "jobs",
+            ["--port", str(self.port), "loop", "--send", "--rest", rest_raw],
+            base_dir=self.base_dir,
+        )
+        log_path = self.base_dir / "data" / "dumptruck_live.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_fh = log_path.open("a", encoding="utf-8")
+        kwargs: dict[str, Any] = {"cwd": str(self.base_dir), "stdout": log_fh, "stderr": log_fh}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = (
+                getattr(subprocess, "DETACHED_PROCESS", 0)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            )
+        try:
+            self._loop_proc = subprocess.Popen(cmd, **kwargs)
+            dumptruck_jobs.log_line("SCHED", f"Started continuous Safe High-Volume loop (pid={self._loop_proc.pid})", base_dir=self.base_dir)
+        except Exception as exc:
+            dumptruck_jobs.log_line("SCHED", f"Failed to start continuous loop: {exc}", base_dir=self.base_dir)
+        finally:
+            log_fh.close()
+
     def _tick(self, now: datetime.datetime | None = None) -> None:
         cur = (now or datetime.datetime.now(MANILA_TZ)).astimezone(MANILA_TZ)
         slot_key = cur.strftime("%Y-%m-%d %H:%M")
         h, m = cur.hour, cur.minute
+
+        if self.continuous:
+            self._ensure_continuous_loop()
+            if m in (0, 15, 30, 45) and ("dumptruck-health-watchdog", slot_key) not in self._fired_slots:
+                self._fired_slots.add(("dumptruck-health-watchdog", slot_key))
+                self._spawn_job("dumptruck-health-watchdog")
+            for spec in self.JOB_SPECS:
+                jid = spec["id"]
+                self._state[jid]["next_run_at"] = compute_next_run(jid, cur).isoformat()
+                self._state[jid]["last_status"] = "continuous"
+            self.write_snapshot()
+            return
 
         due: list[str] = []
         if 9 <= h <= 19 and m == 10:
@@ -264,6 +311,15 @@ class BuiltinScheduler:
 
     def stop(self) -> None:
         self._stop_evt.set()
+        if self._loop_proc is not None and self._loop_proc.poll() is None:
+            try:
+                self._loop_proc.terminate()
+                self._loop_proc.wait(timeout=3.0)
+            except Exception:
+                try:
+                    self._loop_proc.kill()
+                except Exception:
+                    pass
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)
 
@@ -284,6 +340,7 @@ def _run_standalone(argv: list[str]) -> int:
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open the dashboard in browser")
     parser.add_argument("--no-chrome", action="store_true", help="Do not auto-launch Chrome :9227 on startup")
     parser.add_argument("--no-scheduler", action="store_true", help="Disable built-in background scheduler")
+    parser.add_argument("--schedule-only", action="store_true", help="Use hourly cron schedule instead of continuous loop")
     args = parser.parse_args(argv)
 
     app_dir = dumptruck_paths.get_app_dir()
@@ -327,9 +384,17 @@ def _run_standalone(argv: list[str]) -> int:
 
     scheduler: BuiltinScheduler | None = None
     if not args.no_scheduler:
-        scheduler = BuiltinScheduler(base_dir=app_dir, port=args.cdp_port)
+        cont_env = dumptruck_agent._read_env_setting("DUMPTRUCK_CONTINUOUS_MODE", "1", base_dir=app_dir).lower()
+        use_cont = (not args.schedule_only) and cont_env not in ("0", "false", "no", "off")
+        cap = dumptruck_agent.resolve_daily_cap(base_dir=app_dir)
+        start_h, end_h = dumptruck_agent.resolve_active_hours(base_dir=app_dir)
+        scheduler = BuiltinScheduler(base_dir=app_dir, port=args.cdp_port, continuous=use_cont)
         scheduler.start()
-        print("  [OK] Built-in Manila scheduler active (Autopilot :10 9-19, Inbox :05/:25/:45, Watchdog */15)")
+        if use_cont:
+            cap_str = "UNLIMITED" if cap == 0 else f"{cap}/day"
+            print(f"  [OK] Continuous Safe High-Volume Loop active (Search: Unlimited | Cold DMs: {cap_str} | Replies: Unlimited | {start_h:02d}:00-{end_h:02d}:00 Manila)")
+        else:
+            print("  [OK] Built-in Manila scheduler active (Autopilot :10 9-19, Inbox :05/:25/:45, Watchdog */15)")
 
     server = dumptruck_ui.create_server(
         host=args.host,

@@ -241,7 +241,9 @@
     $('val-hermes').textContent = isBuiltin ? 'Built-in' : (st.hermes_online ? 'Running' : 'Idle');
 
     $('val-groups').textContent = String(st.groups_total || 0);
-    $('val-quota').textContent = `${st.engaged_today || 0} / ${st.daily_cap || 5}`;
+    const capVal = Number(st.daily_cap);
+    const capLabel = Number.isFinite(capVal) && capVal === 0 ? '∞' : String(Number.isFinite(capVal) ? capVal : 20);
+    $('val-quota').textContent = `${st.engaged_today || 0} / ${capLabel}`;
 
     const killBtn = $('btn-toggle-pause');
     const killLbl = $('label-toggle-pause');

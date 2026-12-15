@@ -83,11 +83,12 @@ SETUP ON A NEW PC (takes 1 minute):
    - Dedicated Facebook Chrome (:9227) will open automatically.
    - Sign in to your Facebook account once in that Chrome window.
    - The Dashboard opens automatically at http://127.0.0.1:8789.
-4. Keep the DumpTruckAgent.exe console window open so the built-in Manila
-   scheduler runs automatically:
-   - Autopilot Dispatch : every hour at :10 (9:10 AM - 7:10 PM)
-   - Messenger Watch    : every 20 mins (:05, :25, :45, 9 AM - 8 PM)
-   - Health Watchdog    : every 15 mins
+4. Keep the DumpTruckAgent.exe console window open so the built-in
+   Safe High-Volume Continuous Loop runs automatically:
+   - Unlimited Search   : Continuously scans PH FB Groups, FB Pages & FB Marketplace
+   - Paced Cold DMs     : 20/day default (set DUMPTRUCK_DAILY_CAP=0 in .env for unlimited)
+   - Human Pacing       : 8 AM - 9 PM Manila, ~90-150s delay + 12 min break every 4 DMs
+   - Unlimited Replies  : Checks Messenger inbox every 2 cycles & negotiates <= PHP 15,000
 
 EDITABLE FILES IN THIS FOLDER:
 - rental_spec.txt        : Truck specs (10W >= 18 CBM, no wing type, <= PHP 15,000)

@@ -108,17 +108,105 @@ LEAD_FIELDS = [
 
 TARGET_PRICE_PHP = 15000
 MIN_CAPACITY_CBM = 18
+DEFAULT_DAILY_CAP = 20
+DEFAULT_SEND_DELAY_SEC = 115.0  # ~95–150s with 0.85–1.3x jitter
 
 DEFAULT_SEARCH_QUERIES = [
     "dump truck for rent",
-    "20 cbm dump truck for rent",
     "10 wheeler dump truck for rent",
+    "20 cbm dump truck for rent",
     "18cbm dump truck for rent",
     "dumptruck for rent",
     "10w dump truck for rent",
+    "pa rent dump truck",
+    "pa arkila dump truck",
+    "available 10 wheeler dump truck",
     "howo dump truck for rent",
     "shacman dump truck for rent",
+    "sinotruk dump truck for rent",
+    "faw dump truck for rent",
+    "isuzu giga dump truck for rent",
+    "hino 10 wheeler dump truck for rent",
+    "22cbm dump truck for rent",
+    "18 cubic dump truck",
+    "12 wheeler dump truck for rent",
+    "dump truck for rent bulacan",
+    "dump truck for rent pampanga",
+    "dump truck for rent cavite",
+    "dump truck for rent laguna",
+    "dump truck for rent batangas",
+    "dump truck for rent rizal",
+    "dump truck for rent tarlac",
+    "dump truck for rent nueva ecija",
+    "dump truck for rent metro manila",
+    "dump truck hauling services philippines",
 ]
+
+IN_GROUP_SEARCH_TERMS = [
+    "for rent",
+    "available",
+    "10 wheeler",
+    "howo",
+    "20cbm",
+    "arkila",
+]
+
+PAGE_SEARCH_QUERIES = [
+    "dump truck rental philippines",
+    "10 wheeler dump truck for rent",
+    "heavy equipment dump truck rental",
+    "hauling dump truck services philippines",
+]
+
+MARKETPLACE_SEARCH_QUERIES = [
+    "dump truck for rent",
+    "10 wheeler dump truck for rent",
+    "howo dump truck for rent",
+]
+
+
+def _read_env_setting(key: str, default: str = "", base_dir: Path | None = None) -> str:
+    val = (os.environ.get(key) or "").strip()
+    if val:
+        return val
+    env_file = (Path(base_dir) if base_dir else BASE_DIR) / ".env"
+    if env_file.exists():
+        val = (dumptruck_llm._parse_dotenv(env_file).get(key) or "").strip()
+        if val:
+            return val
+    return default
+
+
+def resolve_daily_cap(explicit: int | None = None, base_dir: Path | None = None) -> int:
+    """Return configured daily cold-DM cap (`0` = unlimited, default `20` Safe High-Volume)."""
+    if explicit is not None:
+        return max(0, int(explicit))
+    raw = _read_env_setting("DUMPTRUCK_DAILY_CAP", str(DEFAULT_DAILY_CAP), base_dir=base_dir)
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return DEFAULT_DAILY_CAP
+
+
+def resolve_send_delay(explicit: float | None = None, base_dir: Path | None = None) -> float:
+    if explicit is not None:
+        return max(0.0, float(explicit))
+    raw = _read_env_setting("DUMPTRUCK_SEND_DELAY_SEC", str(DEFAULT_SEND_DELAY_SEC), base_dir=base_dir)
+    try:
+        return max(10.0, float(raw))
+    except ValueError:
+        return DEFAULT_SEND_DELAY_SEC
+
+
+def resolve_active_hours(base_dir: Path | None = None) -> tuple[int, int]:
+    """Return `(start_hour, end_hour)` Manila active window; `0-24` means 24/7."""
+    raw = _read_env_setting("DUMPTRUCK_ACTIVE_HOURS", "8-21", base_dir=base_dir)
+    m = re.match(r"^\s*(\d{1,2})\s*[-:]\s*(\d{1,2})\s*$", raw)
+    if m:
+        s_h, e_h = int(m.group(1)), int(m.group(2))
+        if 0 <= s_h < e_h <= 24:
+            return s_h, e_h
+    return 8, 21
 
 
 def resolve_profile_dir(explicit: str | Path | None = None) -> Path:
@@ -569,19 +657,38 @@ def save_leads_csv(path: Path, rows: list[dict[str, str]]) -> None:
     _write_csv_atomic(Path(path), LEAD_FIELDS, normalized)
 
 
+def _canonical_profile_url(url: str) -> str:
+    norm = dumptruck_safety.normalize_fb_post_url(url)
+    if not norm:
+        return ""
+    m_mkt = re.search(r"/marketplace/profile/(\d+)", norm, re.I)
+    if m_mkt:
+        return f"https://www.facebook.com/profile.php?id={m_mkt.group(1)}"
+    m_grp = re.search(r"/groups/[^/]+/user/(\d+)", norm, re.I)
+    if m_grp:
+        return f"https://www.facebook.com/profile.php?id={m_grp.group(1)}"
+    return norm
+
+
 def merge_lead(rows: list[dict[str, str]], candidate: dict[str, Any]) -> bool:
     norm_post = dumptruck_safety.normalize_fb_post_url(str(candidate.get("Post_URL") or ""))
     op_name = str(candidate.get("Operator_Name") or "").strip()
-    author_url = dumptruck_safety.normalize_fb_post_url(str(candidate.get("Author_Profile_URL") or ""))
+    author_url = _canonical_profile_url(str(candidate.get("Author_Profile_URL") or ""))
     if not op_name and not norm_post:
         return False
+
+    op_low = op_name.lower()
+    is_generic_op = op_low in ("", "facebook operator", "anonymous participant", "group member")
 
     for existing in rows:
         ex_post = dumptruck_safety.normalize_fb_post_url(existing.get("Post_URL", ""))
         if norm_post and ex_post and norm_post.lower() == ex_post.lower():
             return False
-        ex_author = dumptruck_safety.normalize_fb_post_url(existing.get("Author_Profile_URL", ""))
+        ex_author = _canonical_profile_url(existing.get("Author_Profile_URL", ""))
         if author_url and ex_author and author_url.lower() == ex_author.lower():
+            return False
+        ex_op = (existing.get("Operator_Name") or "").strip().lower()
+        if not is_generic_op and ex_op and ex_op == op_low:
             return False
 
     today = datetime.date.today().isoformat()
@@ -838,14 +945,14 @@ def normalize_scraped_post(raw_post: dict[str, Any], default_group_name: str = "
         post_url = f"https://www.facebook.com/groups/{gid}/posts/{pcb_id}"
 
     raw_author_url = str(raw_post.get("author_profile_url") or "")
-    author_url = dumptruck_safety.normalize_fb_post_url(raw_author_url)
+    author_url = _canonical_profile_url(raw_author_url)
     profile_uid = ""
-    m_grp_user = re.search(r"/groups/[^/]+/user/(\d+)", raw_author_url)
+    m_grp_user = re.search(r"/(?:groups/[^/]+/user|marketplace/profile)/(\d+)", raw_author_url, re.I)
     if m_grp_user:
         profile_uid = m_grp_user.group(1)
         author_url = f"https://www.facebook.com/profile.php?id={profile_uid}"
     else:
-        m_prof_id = re.search(r"profile\.php\?id=(\d+)", raw_author_url)
+        m_prof_id = re.search(r"profile\.php\?id=(\d+)", author_url)
         if m_prof_id:
             profile_uid = m_prof_id.group(1)
 
@@ -1160,6 +1267,135 @@ async def run_discover_groups(args: argparse.Namespace) -> tuple[int, str]:
         return total_added, stop_reason
 
 
+async def _extract_pages_from_search(cdp: CDPSession) -> list[dict[str, str]]:
+    """Extract PH dump-truck rental Facebook Business Pages from facebook.com/search/pages/?q=..."""
+    js = """(function(){
+      var cards = Array.prototype.slice.call(document.querySelectorAll('div[role="article"], div[role="feed"] [aria-posinset], [aria-posinset]'));
+      var out = [];
+      var seen = {};
+      for (var i = 0; i < cards.length; i++) {
+        var card = cards[i];
+        var txt = (card.innerText || '').trim();
+        if (txt.length < 15) continue;
+        var links = Array.prototype.slice.call(card.querySelectorAll('a[href]'));
+        var pageUrl = '';
+        var pageName = '';
+        for (var j = 0; j < links.length; j++) {
+          var h = links[j].href || '';
+          var lt = (links[j].innerText || '').trim().split('\\n')[0].trim();
+          var bad = (h.indexOf('/groups/') !== -1 || h.indexOf('/search/') !== -1 || h.indexOf('/photo') !== -1 || h.indexOf('/watch') !== -1 || h.indexOf('/reel') !== -1 || h.indexOf('/events') !== -1 || h.indexOf('/hashtag/') !== -1);
+          if (!bad && h.indexOf('facebook.com/') !== -1 && lt.length >= 3 && lt.length <= 90) {
+            var low = lt.toLowerCase();
+            if (low === 'message' || low === 'like' || low === 'follow' || low === 'see more') continue;
+            pageUrl = h;
+            pageName = lt;
+            break;
+          }
+        }
+        if (!pageUrl || !pageName) continue;
+        var key = pageUrl.split('?')[0].toLowerCase();
+        if (seen[key]) continue;
+        seen[key] = true;
+        out.push({
+          post_url: '',
+          group_url: '',
+          group_name: 'Facebook Page',
+          author_name: pageName,
+          author_profile_url: pageUrl,
+          post_text: (pageName + ' — ' + txt.replace(/\\n+/g, ' ')).slice(0, 1400)
+        });
+      }
+      return out;
+    })()"""
+    raw = await cdp.eval(js)
+    out: list[dict[str, str]] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict) and item.get("author_name"):
+                out.append(normalize_scraped_post(item, default_group_name="Facebook Page"))
+    return out
+
+
+async def _extract_marketplace_candidates(cdp: CDPSession) -> list[dict[str, str]]:
+    """Extract dump-truck rental item links from facebook.com/marketplace/search/?query=..."""
+    js = """(function(){
+      var links = Array.prototype.slice.call(document.querySelectorAll('a[href*="/marketplace/item/"]'));
+      var out = [];
+      var seen = {};
+      for (var i = 0; i < links.length; i++) {
+        var h = (links[i].href || '').split('?')[0];
+        if (!h || seen[h]) continue;
+        var txt = (links[i].innerText || '').trim().replace(/\\n+/g, ' ');
+        if (txt.length < 8) continue;
+        seen[h] = true;
+        out.push({ url: h, card_text: txt.slice(0, 400) });
+      }
+      return out;
+    })()"""
+    raw = await cdp.eval(js)
+    items: list[dict[str, str]] = []
+    if isinstance(raw, list):
+        for r in raw:
+            if not isinstance(r, dict):
+                continue
+            url = str(r.get("url") or "").strip()
+            txt = str(r.get("card_text") or "").strip()
+            low = txt.lower()
+            if not url or not dumptruck_safety.is_allowed_facebook_url(url):
+                continue
+            # Pre-filter Marketplace cards: keep rental dump-truck listings, reject wing vans / mini-dumps / sale-only
+            if dumptruck_safety.is_wing_type_text(txt):
+                continue
+            if any(k in low for k in ("mini dump", "minidump", "6 wheeler", "6-wheeler", "4 wheeler", "elf")):
+                continue
+            if not any(k in low for k in ("rent", "rental", "arkila", "hire", "hauling", "per day", "per trip")):
+                continue
+            if any(k in low for k in ("dump", "howo", "shacman", "10w", "10 wheeler", "12 wheeler", "18cbm", "20cbm")):
+                items.append({"url": url, "card_text": txt})
+    return items
+
+
+async def _extract_marketplace_item_detail(cdp: CDPSession, item_url: str, card_text: str) -> dict[str, str] | None:
+    """Open one Marketplace rental listing and extract seller profile, name, and full description."""
+    await cdp.navigate(item_url, wait_s=3.8)
+    detail = await cdp.eval(
+        """(function(){
+          var body = (document.body && document.body.innerText) ? document.body.innerText : '';
+          var sellerName = '';
+          var sellerUrl = '';
+          var links = Array.prototype.slice.call(document.querySelectorAll('a[href*="/marketplace/profile/"], a[href*="profile.php?id="]'));
+          for (var i = 0; i < links.length; i++) {
+            var h = links[i].href || '';
+            var t = (links[i].innerText || '').trim().split('\\n')[0].trim();
+            if (t.length >= 2 && t.length <= 80 && t.toLowerCase().indexOf('seller details') === -1) {
+              sellerName = t;
+              sellerUrl = h;
+              break;
+            }
+          }
+          return { seller_name: sellerName, seller_url: sellerUrl, body: body.slice(0, 2200) };
+        })()"""
+    )
+    if not isinstance(detail, dict):
+        return None
+    body = str(detail.get("body") or "")
+    seller = str(detail.get("seller_name") or "").strip()
+    seller_url = str(detail.get("seller_url") or "").strip()
+    if not seller and not seller_url:
+        return None
+    return normalize_scraped_post(
+        {
+            "post_url": item_url,
+            "group_name": "Facebook Marketplace",
+            "group_url": "https://www.facebook.com/marketplace/",
+            "author_name": seller or "Facebook Marketplace Operator",
+            "author_profile_url": seller_url,
+            "post_text": f"{card_text}\n{body}".strip()[:1800],
+        },
+        default_group_name="Facebook Marketplace",
+    )
+
+
 async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], str]:
     port = int(args.port)
     groups_csv = Path(getattr(args, "groups_csv", DEFAULT_GROUPS_CSV))
@@ -1227,13 +1463,17 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
             return hits
 
         async with CDPSession(tab["webSocketDebuggerUrl"]) as cdp:
-            # 1. Global Facebook post search (short high-yield PH queries + deeper incremental scroll)
+            # 1. Global Facebook post search (broad rotated PH Taglish/Brand/Regional queries)
             if include_global:
                 queries_to_run = [query]
                 if not getattr(args, "single_query", False):
-                    for q_extra in DEFAULT_SEARCH_QUERIES:
+                    q_start = int(state.get("global_extra_index") or 0) % len(DEFAULT_SEARCH_QUERIES)
+                    for offset in range(len(DEFAULT_SEARCH_QUERIES)):
+                        q_extra = DEFAULT_SEARCH_QUERIES[(q_start + offset) % len(DEFAULT_SEARCH_QUERIES)]
                         if q_extra.lower() != query.lower() and len(queries_to_run) < 3:
                             queries_to_run.append(q_extra)
+                    state["global_extra_index"] = (q_start + 2) % len(DEFAULT_SEARCH_QUERIES)
+                    dumptruck_state.save_state(state, state_path)
                 for q_cur in queries_to_run:
                     enc = urllib.parse.quote(q_cur)
                     g_url = f"https://www.facebook.com/search/posts/?q={enc}"
@@ -1256,7 +1496,7 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
                             save_groups_csv(groups_csv, groups)
                     print(f"  [Global FB Search '{q_cur}'] Scanned {len(raw_posts)} posts -> +{hits} new >=18 CBM leads.", flush=True)
 
-            # 2. Scan individual active Public/Joined Facebook Groups (auto-skip already-known unjoined Private groups)
+            # 2. Scan individual active Public/Joined Facebook Groups (multi-keyword rotation + chronological feed fallback)
             active_groups = [
                 g
                 for g in groups
@@ -1269,14 +1509,17 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
             if active_groups and max_groups > 0:
                 start_idx = int(state.get("group_scan_index") or 0) % len(active_groups)
                 to_scan = [active_groups[(start_idx + i) % len(active_groups)] for i in range(min(max_groups, len(active_groups)))]
+                term_idx = int(state.get("in_group_term_index") or 0) % len(IN_GROUP_SEARCH_TERMS)
+                rotated_term = IN_GROUP_SEARCH_TERMS[term_idx]
                 state["group_scan_index"] = (start_idx + len(to_scan)) % len(active_groups)
+                if state["group_scan_index"] <= start_idx:
+                    state["in_group_term_index"] = (term_idx + 1) % len(IN_GROUP_SEARCH_TERMS)
                 dumptruck_state.save_state(state, state_path)
 
                 for grp in to_scan:
                     gid = grp["Group_ID"]
                     gname_low = (grp.get("Group_Name") or "").lower()
-                    # Inside dedicated dump-truck groups, short "for rent" matches far more owner posts than 4-word phrases
-                    in_group_term = "for rent" if ("dump" in gname_low or "10w" in gname_low or "10 &" in gname_low) else "dump truck for rent"
+                    in_group_term = rotated_term if ("dump" in gname_low or "10w" in gname_low or "10 &" in gname_low) else "dump truck for rent"
                     grp_q = urllib.parse.quote(in_group_term)
                     grp_search_url = f"https://www.facebook.com/groups/{gid}/search/?q={grp_q}"
                     url = await cdp.navigate(grp_search_url, wait_s=4.5)
@@ -1301,9 +1544,9 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
                         default_group_name=grp.get("Group_Name", gid),
                         default_group_url=grp.get("Group_URL", ""),
                     )
-                    # Fallback to main group discussion feed if in-group search returned 0 posts
-                    if not raw_posts:
-                        grp_feed_url = f"https://www.facebook.com/groups/{gid}/"
+                    # Fallback to chronological New Posts feed if in-group search returned <2 posts
+                    if len(raw_posts) < 2:
+                        grp_feed_url = f"https://www.facebook.com/groups/{gid}/?sorting_setting=CHRONOLOGICAL"
                         url = await cdp.navigate(grp_feed_url, wait_s=4.0)
                         url, txt = await cdp.page_url_and_text()
                         gate = _handle_fb_gate(state, url, page_text=txt, context=f"group-feed:{gid}", state_path=state_path)
@@ -1317,19 +1560,64 @@ async def run_search(args: argparse.Namespace) -> tuple[list[dict[str, str]], st
                             save_groups_csv(groups_csv, groups)
                             print(f"  [Group '{grp.get('Group_Name', gid)[:40]}'] Private (not joined yet) — skipped.", flush=True)
                             continue
-                        raw_posts = await _scroll_and_extract_posts(
+                        feed_posts = await _scroll_and_extract_posts(
                             cdp,
                             scrolls=max(2, scrolls - 1),
                             default_group_name=grp.get("Group_Name", gid),
                             default_group_url=grp.get("Group_URL", ""),
                         )
+                        raw_posts.extend(feed_posts)
                     hits = await _ingest_posts(raw_posts, group_row=grp)
                     grp["Last_Scanned"] = today
                     prev_hits = int(re.sub(r"[^0-9]", "", grp.get("Matching_Posts_Found") or "0") or 0)
                     grp["Matching_Posts_Found"] = str(prev_hits + hits)
                     save_groups_csv(groups_csv, groups)
-                    print(f"  [Group '{grp.get('Group_Name', gid)[:40]}'] Scanned {len(raw_posts)} posts -> +{hits} new >=18 CBM leads.", flush=True)
+                    print(f"  [Group '{grp.get('Group_Name', gid)[:40]}' ({in_group_term})] Scanned {len(raw_posts)} posts -> +{hits} new >=18 CBM leads.", flush=True)
                     await asyncio.sleep(random.uniform(2.0, 4.0))
+
+            # 3. Facebook Business Pages Search (commercial fleets with public Message buttons!)
+            include_pages = bool(getattr(args, "include_pages", include_global)) and not bool(getattr(args, "no_pages", False))
+            if include_pages and not stop_reason:
+                pg_idx = int(state.get("page_query_index") or 0) % len(PAGE_SEARCH_QUERIES)
+                pg_q = PAGE_SEARCH_QUERIES[pg_idx]
+                state["page_query_index"] = (pg_idx + 1) % len(PAGE_SEARCH_QUERIES)
+                dumptruck_state.save_state(state, state_path)
+                pg_url = f"https://www.facebook.com/search/pages/?q={urllib.parse.quote(pg_q)}"
+                url = await cdp.navigate(pg_url, wait_s=4.0)
+                url, txt = await cdp.page_url_and_text()
+                gate = _handle_fb_gate(state, url, page_text=txt, context=f"pages-search:{pg_q}", state_path=state_path)
+                if gate:
+                    stop_reason = gate
+                else:
+                    await cdp.scroll_feed(steps=max(2, scrolls - 1), pause_s=1.8)
+                    page_posts = await _extract_pages_from_search(cdp)
+                    p_hits = await _ingest_posts(page_posts)
+                    print(f"  [FB Pages '{pg_q}'] Scanned {len(page_posts)} pages -> +{p_hits} new >=18 CBM leads.", flush=True)
+
+            # 4. Facebook Marketplace Rental Search (dump trucks for rent, skips sale-only/wing-van)
+            include_mkt = bool(getattr(args, "include_marketplace", include_global)) and not bool(getattr(args, "no_marketplace", False))
+            if include_mkt and not stop_reason:
+                mk_idx = int(state.get("marketplace_query_index") or 0) % len(MARKETPLACE_SEARCH_QUERIES)
+                mk_q = MARKETPLACE_SEARCH_QUERIES[mk_idx]
+                state["marketplace_query_index"] = (mk_idx + 1) % len(MARKETPLACE_SEARCH_QUERIES)
+                dumptruck_state.save_state(state, state_path)
+                mk_url = f"https://www.facebook.com/marketplace/search/?query={urllib.parse.quote(mk_q)}"
+                url = await cdp.navigate(mk_url, wait_s=4.5)
+                url, txt = await cdp.page_url_and_text()
+                gate = _handle_fb_gate(state, url, page_text=txt, context=f"marketplace:{mk_q}", state_path=state_path)
+                if gate:
+                    stop_reason = gate
+                else:
+                    await cdp.scroll_feed(steps=2, pause_s=1.8)
+                    cands = await _extract_marketplace_candidates(cdp)
+                    mk_posts: list[dict[str, str]] = []
+                    for item in cands[:4]:
+                        det = await _extract_marketplace_item_detail(cdp, item["url"], item["card_text"])
+                        if det:
+                            mk_posts.append(det)
+                        await asyncio.sleep(random.uniform(1.2, 2.5))
+                    m_hits = await _ingest_posts(mk_posts)
+                    print(f"  [FB Marketplace '{mk_q}'] Checked {len(mk_posts)}/{len(cands)} rental items -> +{m_hits} new >=18 CBM leads.", flush=True)
 
         print(f"[Search] Finished: +{len(added_leads)} new 18 CBM dump truck leads (total {len(leads)} in {leads_csv.name})")
         return added_leads, stop_reason
@@ -1611,8 +1899,14 @@ async def run_engage(args: argparse.Namespace) -> dict[str, Any]:
         tab = ensure_chrome_online(port, profile_dir=resolve_profile_dir(getattr(args, "profile_dir", "")))
         async with CDPSession(tab["webSocketDebuggerUrl"]) as cdp:
             for idx, row in enumerate(candidates):
-                if send and dumptruck_state.daily_engage_count(state, today) >= daily_cap:
-                    print(f"[Engage] Reached daily warm-up cap ({daily_cap}/day). Stopping cleanly.")
+                if send and not getattr(args, "ignore_pause", False):
+                    paused_now, pause_why = dumptruck_safety.is_automation_paused(base_dir, state)
+                    if paused_now:
+                        print(f"[Engage] Stopped mid-batch (paused: {pause_why}).")
+                        result["stop"] = pause_why
+                        break
+                if send and daily_cap > 0 and dumptruck_state.daily_engage_count(state, today) >= daily_cap:
+                    print(f"[Engage] Reached daily cold-DM cap ({daily_cap}/day). Stopping cleanly.")
                     result["stop"] = "daily_cap"
                     break
 
@@ -2158,6 +2452,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--max-groups", type=int, default=5)
     p_search.add_argument("--scrolls", type=int, default=3)
     p_search.add_argument("--groups-only", action="store_true")
+    p_search.add_argument("--no-pages", action="store_true", help="Skip Facebook Business Pages search")
+    p_search.add_argument("--no-marketplace", action="store_true", help="Skip Facebook Marketplace search")
     p_search.add_argument("--backend", default="qwen")
     p_search.add_argument("--no-llm", action="store_true")
     p_search.add_argument("--ignore-pause", action="store_true")
@@ -2166,8 +2462,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_eng.add_argument("--mode", choices=["both", "comment", "dm"], default="both")
     p_eng.add_argument("--operator", default="")
     p_eng.add_argument("--limit", type=int, default=2)
-    p_eng.add_argument("--daily-cap", type=int, default=5)
-    p_eng.add_argument("--delay", type=float, default=45.0)
+    p_eng.add_argument("--daily-cap", type=int, default=resolve_daily_cap())
+    p_eng.add_argument("--delay", type=float, default=resolve_send_delay())
     p_eng.add_argument("--backend", default="qwen")
     p_eng.add_argument("--no-llm", action="store_true")
     p_eng.add_argument("--preview-only", action="store_true")
@@ -2196,8 +2492,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_auto.add_argument("--scrolls", type=int, default=3)
     p_auto.add_argument("--mode", choices=["both", "comment", "dm"], default="both")
     p_auto.add_argument("--limit", type=int, default=2)
-    p_auto.add_argument("--daily-cap", type=int, default=5)
-    p_auto.add_argument("--delay", type=float, default=45.0)
+    p_auto.add_argument("--daily-cap", type=int, default=resolve_daily_cap())
+    p_auto.add_argument("--delay", type=float, default=resolve_send_delay())
     p_auto.add_argument("--backend", default="qwen")
     p_auto.add_argument("--no-llm", action="store_true")
     p_auto.add_argument("--send", action="store_true")

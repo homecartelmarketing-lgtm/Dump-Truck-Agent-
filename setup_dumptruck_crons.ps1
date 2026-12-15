@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Profile = "dump-truck-agent",
     [string]$Deliver = "local",
     [switch]$ForceUpdate
@@ -173,9 +173,8 @@ cmd = [
     "drive",
     "--send",
     "--min-pending", "5",
-    "--batch", "2",
-    "--daily-cap", "5",
-    "--delay", "45",
+    "--always-harvest",
+    "--batch", "3",
     "--max-groups", "5",
     "--mode", "both",
     "--backend", "qwen",

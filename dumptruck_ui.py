@@ -274,7 +274,8 @@ def build_dashboard_state(
         "cooldown_reason": cd_reason,
         "lock_owner": lock_owner,
         "engaged_today": dumptruck_state.daily_engage_count(state, today),
-        "daily_cap": DEFAULT_DAILY_CAP,
+        "daily_cap": dumptruck_agent.resolve_daily_cap(base_dir=base_dir),
+        "loop_status": _read_json_file(base_dir / "data" / "loop_status.json"),
         "groups_total": len(groups),
         "groups_active": sum(1 for g in groups if (g.get("Status") or "Active").lower() == "active"),
         "groups": groups,
@@ -290,7 +291,7 @@ def build_dashboard_state(
 
 
 def _spawn_action(base_dir: Path, action: str) -> tuple[bool, str]:
-    if action in ("drive_live", "inbox_live"):
+    if action in ("drive_live", "inbox_live", "loop_live"):
         st = dumptruck_state.load_state(base_dir / "data" / "dumptruck_state.json")
         paused, why = dumptruck_safety.is_automation_paused(base_dir, st)
         if paused:
@@ -298,12 +299,13 @@ def _spawn_action(base_dir: Path, action: str) -> tuple[bool, str]:
 
     cmd_map: dict[str, list[str]] = {
         "launch": dumptruck_paths.build_subcommand("agent", ["launch"], base_dir=base_dir),
-        "discover": dumptruck_paths.build_subcommand("jobs", ["discover", "--max-queries", "4", "--scrolls", "3"], base_dir=base_dir),
+        "discover": dumptruck_paths.build_subcommand("jobs", ["discover", "--max-queries", "6", "--scrolls", "3"], base_dir=base_dir),
         "search": dumptruck_paths.build_subcommand("jobs", ["harvest", "--max-groups", "5", "--scrolls", "3"], base_dir=base_dir),
-        "drive_dry": dumptruck_paths.build_subcommand("jobs", ["drive"], base_dir=base_dir),
-        "drive_live": dumptruck_paths.build_subcommand("jobs", ["drive", "--send"], base_dir=base_dir),
+        "drive_dry": dumptruck_paths.build_subcommand("jobs", ["drive", "--always-harvest"], base_dir=base_dir),
+        "drive_live": dumptruck_paths.build_subcommand("jobs", ["drive", "--send", "--always-harvest"], base_dir=base_dir),
+        "loop_live": dumptruck_paths.build_subcommand("jobs", ["loop", "--send"], base_dir=base_dir),
         "inbox_dry": dumptruck_paths.build_subcommand("agent", ["inbox", "--limit", "15"], base_dir=base_dir),
-        "inbox_live": dumptruck_paths.build_subcommand("jobs", ["watch", "--limit", "15", "--max-replies", "6", "--send"], base_dir=base_dir),
+        "inbox_live": dumptruck_paths.build_subcommand("jobs", ["watch", "--limit", "15", "--max-replies", "8", "--send"], base_dir=base_dir),
         "watchdog": dumptruck_paths.build_subcommand("jobs", ["watchdog"], base_dir=base_dir),
     }
     cmd = cmd_map.get(action)

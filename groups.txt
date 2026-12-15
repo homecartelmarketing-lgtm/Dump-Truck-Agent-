@@ -11,6 +11,11 @@ QUERY: shacman 10 wheeler dump truck for rent philippines
 QUERY: heavy equipment and dump truck rental philippines
 QUERY: dump truck hauling services philippines
 QUERY: sand gravel hauling dump truck philippines
+QUERY: quarry hauling 10 wheeler dump truck philippines
+QUERY: dump truck for rent bulacan pampanga
+QUERY: dump truck for rent cavite laguna batangas
+QUERY: 10 wheeler hauling rental rizal metro manila
+QUERY: howo shacman dump truck owners philippines
 
 # Add any specific Facebook Group URLs below (one per line), e.g.:
 # https://www.facebook.com/groups/123456789012345/

@@ -6,6 +6,8 @@ import argparse
 import asyncio
 import datetime
 import json
+import random
+import time
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -18,17 +20,9 @@ import dumptruck_safety
 import dumptruck_state
 
 BASE_DIR = dumptruck_paths.get_app_dir()
+MANILA_TZ = datetime.timezone(datetime.timedelta(hours=8))
 
-SEARCH_KEYWORDS = [
-    "18cbm dump truck for rent",
-    "10 wheeler dump truck for rent",
-    "howo dump truck for rent",
-    "20 cbm dump truck for rent",
-    "dump truck for rent 10 wheeler",
-    "shacman dump truck for rent",
-    "18bm dump truck for rent",
-    "dump truck for rent philippines",
-]
+SEARCH_KEYWORDS = list(dumptruck_agent.DEFAULT_SEARCH_QUERIES)
 
 
 def log_line(tag: str, msg: str, base_dir: Path | None = None) -> None:
@@ -207,14 +201,15 @@ def run_drive(args: argparse.Namespace) -> dict[str, Any]:
             status_path.write_text(json.dumps(snap, indent=2) + "\n", encoding="utf-8")
             return snap
 
-    # 2. Top up Pending 18 CBM leads if below min_pending
+    # 2. Top up Pending 18 CBM leads if below min_pending (or always when --always-harvest is active)
     leads = dumptruck_agent.load_leads_csv(leads_csv)
     pending_count = sum(1 for r in leads if (r.get("Outreach_Status") or "Pending") == "Pending")
     min_pending = int(getattr(args, "min_pending", 5))
-    if pending_count < min_pending:
+    always_harvest = bool(getattr(args, "always_harvest", False))
+    if always_harvest or pending_count < min_pending:
         kw = next_keyword(state)
         dumptruck_state.save_state(state, state_path)
-        log_line("DRIVE", f"Pending ({pending_count}) < {min_pending}; searching '{kw}' across FB groups...", base_dir=base_dir)
+        log_line("DRIVE", f"Pending ({pending_count}) / target {min_pending}; searching '{kw}' across FB groups, pages & marketplace...", base_dir=base_dir)
         s_args = argparse.Namespace(
             port=args.port,
             profile_dir=getattr(args, "profile_dir", ""),
@@ -224,8 +219,10 @@ def run_drive(args: argparse.Namespace) -> dict[str, Any]:
             lock_path=str(lock_path),
             query=kw,
             max_groups=int(getattr(args, "max_groups", 5)),
-            scrolls=3,
+            scrolls=int(getattr(args, "scrolls", 3)),
             groups_only=False,
+            no_pages=bool(getattr(args, "no_pages", False)),
+            no_marketplace=bool(getattr(args, "no_marketplace", False)),
             backend=getattr(args, "backend", "qwen"),
             no_llm=bool(getattr(args, "no_llm", False)),
             ignore_pause=bool(getattr(args, "ignore_pause", False)),
@@ -238,16 +235,18 @@ def run_drive(args: argparse.Namespace) -> dict[str, Any]:
             status_path.write_text(json.dumps(snap, indent=2) + "\n", encoding="utf-8")
             return snap
 
-    # 3. Engage capped batch (Comment + Messenger DM)
-    daily_cap = int(getattr(args, "daily_cap", 5))
+    # 3. Engage capped or unlimited batch (Comment + Messenger DM; daily_cap <= 0 means unlimited!)
+    raw_cap = getattr(args, "daily_cap", None)
+    daily_cap = dumptruck_agent.resolve_daily_cap(raw_cap, base_dir=base_dir)
     batch = int(getattr(args, "batch", 2))
     already_today = dumptruck_state.daily_engage_count(state, today)
-    remaining_today = max(0, daily_cap - already_today)
-    if args.send and remaining_today <= 0:
+    unlimited = daily_cap <= 0
+    remaining_today = batch if unlimited else max(0, daily_cap - already_today)
+    if args.send and (not unlimited) and remaining_today <= 0:
         snap["stop"] = f"daily_cap ({daily_cap}/day reached)"
-        log_line("DRIVE", f"Daily cap reached ({already_today}/{daily_cap}); skipping engage.", base_dir=base_dir)
+        log_line("DRIVE", f"Daily cold-DM cap reached ({already_today}/{daily_cap}); search & inbox replies stay unlimited.", base_dir=base_dir)
     else:
-        e_limit = min(batch, remaining_today) if args.send else min(batch, 1)
+        e_limit = (batch if unlimited else min(batch, remaining_today)) if args.send else min(batch, 1)
         e_args = argparse.Namespace(
             port=args.port,
             profile_dir=getattr(args, "profile_dir", ""),
@@ -258,7 +257,7 @@ def run_drive(args: argparse.Namespace) -> dict[str, Any]:
             mode=str(getattr(args, "mode", "both")),
             limit=e_limit,
             daily_cap=daily_cap,
-            delay=float(getattr(args, "delay", 45.0)),
+            delay=float(getattr(args, "delay", dumptruck_agent.resolve_send_delay(base_dir=base_dir))),
             backend=getattr(args, "backend", "qwen"),
             no_llm=bool(getattr(args, "no_llm", False)),
             preview_only=False,
@@ -320,6 +319,153 @@ def cmd_watch(args: argparse.Namespace) -> int:
     return 0
 
 
+def is_within_active_hours(now: datetime.datetime | None = None, base_dir: Path = BASE_DIR) -> bool:
+    start_h, end_h = dumptruck_agent.resolve_active_hours(base_dir=base_dir)
+    if start_h == 0 and end_h == 24:
+        return True
+    cur = (now or datetime.datetime.now(MANILA_TZ)).astimezone(MANILA_TZ)
+    return start_h <= cur.hour < end_h
+
+
+def _write_loop_status(base_dir: Path, payload: dict[str, Any]) -> None:
+    p = Path(base_dir) / "data" / "loop_status.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        p.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _sleep_interruptible(seconds: float, base_dir: Path) -> bool:
+    """Sleep in 3s slices; return False early if PAUSE_AUTOMATION appears."""
+    deadline = time.time() + max(0.0, seconds)
+    while time.time() < deadline:
+        if (Path(base_dir) / "data" / "PAUSE_AUTOMATION").exists():
+            return False
+        time.sleep(min(3.0, max(0.1, deadline - time.time())))
+    return True
+
+
+def run_loop(args: argparse.Namespace) -> dict[str, Any]:
+    """Safe High-Volume continuous pipeline: unlimited Search + paced cold DMs + unlimited Inbox replies."""
+    base_dir = Path(getattr(args, "base_dir", BASE_DIR))
+    state_path = base_dir / "data" / "dumptruck_state.json"
+    daily_cap = dumptruck_agent.resolve_daily_cap(getattr(args, "daily_cap", None), base_dir=base_dir)
+    delay = dumptruck_agent.resolve_send_delay(getattr(args, "delay", None), base_dir=base_dir)
+    rest_sec = max(15.0, float(getattr(args, "rest", 90.0)))
+    batch = max(1, int(getattr(args, "batch", 2)))
+    break_every = max(1, int(getattr(args, "break_every", 4)))
+    break_sec = max(60.0, float(getattr(args, "break_sec", 720.0)))  # 12 min human break every 4-5 DMs
+    inbox_every = max(1, int(getattr(args, "inbox_every", 2)))
+    max_cycles = int(getattr(args, "max_cycles", 0))
+
+    summary = {"cycles": 0, "harvested": 0, "sent": 0, "replied": 0, "stop": ""}
+    sent_since_break = 0
+    log_line(
+        "LOOP",
+        f"Starting Safe High-Volume continuous loop (daily_cap={daily_cap or 'unlimited'}, delay={delay:.0f}s, "
+        f"break={break_sec/60:.0f}m/{break_every} DMs, rest={rest_sec:.0f}s, send={bool(args.send)})",
+        base_dir=base_dir,
+    )
+
+    try:
+        while max_cycles <= 0 or summary["cycles"] < max_cycles:
+            summary["cycles"] += 1
+            cyc = summary["cycles"]
+            state = dumptruck_state.load_state(state_path)
+            prot_cd, prot_why = dumptruck_state.is_protected_cooldown_active(state)
+            if prot_cd:
+                summary["stop"] = f"cooldown active: {prot_why}"
+                _write_loop_status(base_dir, {"phase": "checkpoint_stopped", "cycle": cyc, **summary, "updated_at": datetime.datetime.now(MANILA_TZ).isoformat(timespec="seconds")})
+                log_line("LOOP", f"Stopping continuous loop ({summary['stop']})", base_dir=base_dir)
+                break
+
+            paused, pause_why = dumptruck_safety.is_automation_paused(base_dir, state)
+            if paused and args.send:
+                _write_loop_status(base_dir, {"phase": "paused", "cycle": cyc, "detail": pause_why, **summary, "updated_at": datetime.datetime.now(MANILA_TZ).isoformat(timespec="seconds")})
+                log_line("LOOP", f"Paused ({pause_why}); checking again in 30s...", base_dir=base_dir)
+                if max_cycles > 0:
+                    summary["stop"] = pause_why
+                    break
+                time.sleep(30.0)
+                continue
+
+            if args.send and not is_within_active_hours(base_dir=base_dir):
+                start_h, end_h = dumptruck_agent.resolve_active_hours(base_dir=base_dir)
+                _write_loop_status(base_dir, {"phase": "outside_hours", "cycle": cyc, "detail": f"Active {start_h:02d}:00-{end_h:02d}:00 Manila", **summary, "updated_at": datetime.datetime.now(MANILA_TZ).isoformat(timespec="seconds")})
+                if max_cycles > 0:
+                    summary["stop"] = "outside_active_hours"
+                    break
+                _sleep_interruptible(60.0, base_dir)
+                continue
+
+            # Step 1 & 2: Harvest fresh leads + send up to `batch` paced cold DMs (if under daily_cap or unlimited)
+            _write_loop_status(base_dir, {"phase": "searching_and_messaging", "cycle": cyc, **summary, "updated_at": datetime.datetime.now(MANILA_TZ).isoformat(timespec="seconds")})
+            d_args = argparse.Namespace(
+                port=args.port,
+                profile_dir=getattr(args, "profile_dir", ""),
+                base_dir=str(base_dir),
+                send=bool(args.send),
+                min_pending=int(getattr(args, "min_pending", 5)),
+                always_harvest=True,
+                batch=batch,
+                daily_cap=daily_cap,
+                delay=delay,
+                max_groups=int(getattr(args, "max_groups", 3)),
+                scrolls=int(getattr(args, "scrolls", 3)),
+                mode=str(getattr(args, "mode", "both")),
+                backend=getattr(args, "backend", "qwen"),
+                no_llm=bool(getattr(args, "no_llm", False)),
+                no_pages=bool(getattr(args, "no_pages", False)),
+                no_marketplace=bool(getattr(args, "no_marketplace", False)),
+                ignore_pause=False,
+            )
+            snap = run_drive(d_args)
+            summary["harvested"] += int(snap.get("harvested", 0))
+            sent_now = int(snap.get("sent_now", 0))
+            summary["sent"] += sent_now
+            sent_since_break += sent_now
+            if snap.get("stop") and ("checkpoint" in str(snap["stop"]).lower() or "login" in str(snap["stop"]).lower()):
+                summary["stop"] = str(snap["stop"])
+                _write_loop_status(base_dir, {"phase": "stopped", "cycle": cyc, **summary, "updated_at": datetime.datetime.now(MANILA_TZ).isoformat(timespec="seconds")})
+                break
+
+            # Step 3: Interleaved Unlimited Messenger Inbox Watch (replies & <=15k negotiation!)
+            if cyc % inbox_every == 0:
+                _write_loop_status(base_dir, {"phase": "watching_inbox", "cycle": cyc, **summary, "updated_at": datetime.datetime.now(MANILA_TZ).isoformat(timespec="seconds")})
+                w_args = argparse.Namespace(
+                    port=args.port,
+                    profile_dir=getattr(args, "profile_dir", ""),
+                    limit=15,
+                    max_replies=8,
+                    backend=getattr(args, "backend", "qwen"),
+                    no_llm=bool(getattr(args, "no_llm", False)),
+                    send=bool(args.send),
+                    ignore_pause=False,
+                )
+                ires = asyncio.run(dumptruck_agent.run_inbox(w_args))
+                summary["replied"] += int(ires.get("replied", 0)) if isinstance(ires, dict) else 0
+
+            run_watchdog(base_dir=base_dir, port=int(args.port))
+            if max_cycles > 0 and summary["cycles"] >= max_cycles:
+                break
+
+            # Step 4: Human-like cooldown break every 4–5 cold DMs, otherwise short rest
+            if sent_since_break >= break_every and args.send:
+                sent_since_break = 0
+                jitter_break = break_sec * random.uniform(0.85, 1.2)
+                log_line("LOOP", f"Taking human pacing break ({jitter_break/60:.1f}m after {break_every} cold DMs)...", base_dir=base_dir)
+                _write_loop_status(base_dir, {"phase": "human_break", "cycle": cyc, "detail": f"Break ~{int(jitter_break/60)}m", **summary, "updated_at": datetime.datetime.now(MANILA_TZ).isoformat(timespec="seconds")})
+                _sleep_interruptible(jitter_break, base_dir)
+            else:
+                _write_loop_status(base_dir, {"phase": "resting", "cycle": cyc, "detail": f"Next cycle in ~{int(rest_sec)}s", **summary, "updated_at": datetime.datetime.now(MANILA_TZ).isoformat(timespec="seconds")})
+                _sleep_interruptible(rest_sec, base_dir)
+    except KeyboardInterrupt:
+        summary["stop"] = "interrupted"
+        log_line("LOOP", "Continuous loop stopped by user.", base_dir=base_dir)
+    return summary
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Dump Truck Agent background job runner")
     p.add_argument("--port", type=int, default=dumptruck_agent.DEFAULT_PORT)
@@ -355,14 +501,37 @@ def build_parser() -> argparse.ArgumentParser:
     p_drive = sub.add_parser("drive", help="Autopilot cycle: discover -> search top-up -> comment & DM")
     p_drive.add_argument("--send", action="store_true")
     p_drive.add_argument("--min-pending", type=int, default=5)
+    p_drive.add_argument("--always-harvest", action="store_true")
     p_drive.add_argument("--batch", type=int, default=2)
-    p_drive.add_argument("--daily-cap", type=int, default=5)
-    p_drive.add_argument("--delay", type=float, default=45.0)
+    p_drive.add_argument("--daily-cap", type=int, default=None, help="Daily cold-DM cap (0=unlimited, default from .env/20)")
+    p_drive.add_argument("--delay", type=float, default=dumptruck_agent.resolve_send_delay())
     p_drive.add_argument("--max-groups", type=int, default=5)
+    p_drive.add_argument("--scrolls", type=int, default=3)
     p_drive.add_argument("--mode", choices=["both", "comment", "dm"], default="both")
+    p_drive.add_argument("--no-pages", action="store_true")
+    p_drive.add_argument("--no-marketplace", action="store_true")
     p_drive.add_argument("--backend", default="qwen")
     p_drive.add_argument("--no-llm", action="store_true")
     p_drive.add_argument("--ignore-pause", action="store_true")
+
+    p_loop = sub.add_parser("loop", help="Continuous Safe High-Volume loop: unlimited search + paced cold DMs + unlimited replies")
+    p_loop.add_argument("--send", action="store_true")
+    p_loop.add_argument("--min-pending", type=int, default=5)
+    p_loop.add_argument("--batch", type=int, default=2)
+    p_loop.add_argument("--daily-cap", type=int, default=None, help="0=unlimited, default 20/day Safe High-Volume")
+    p_loop.add_argument("--delay", type=float, default=None, help="Seconds between DMs (default ~115s jitter)")
+    p_loop.add_argument("--rest", type=float, default=90.0, help="Seconds between continuous cycles")
+    p_loop.add_argument("--break-every", type=int, default=4, help="Take a human break after N cold DMs")
+    p_loop.add_argument("--break-sec", type=float, default=720.0, help="Break length in seconds (default 12m)")
+    p_loop.add_argument("--inbox-every", type=int, default=2, help="Check Messenger inbox every N cycles")
+    p_loop.add_argument("--max-groups", type=int, default=3)
+    p_loop.add_argument("--scrolls", type=int, default=3)
+    p_loop.add_argument("--max-cycles", type=int, default=0, help="0=run forever")
+    p_loop.add_argument("--mode", choices=["both", "comment", "dm"], default="both")
+    p_loop.add_argument("--no-pages", action="store_true")
+    p_loop.add_argument("--no-marketplace", action="store_true")
+    p_loop.add_argument("--backend", default="qwen")
+    p_loop.add_argument("--no-llm", action="store_true")
 
     return p
 
@@ -381,6 +550,9 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_watch(args)
     if args.cmd == "drive":
         run_drive(args)
+        return 0
+    if args.cmd == "loop":
+        run_loop(args)
         return 0
     return 0
 
