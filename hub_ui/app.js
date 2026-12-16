@@ -139,6 +139,8 @@
       const opHtml = r.Post_URL
         ? `<a href="${esc(r.Post_URL)}" target="_blank" rel="noopener">${esc(r.Operator_Name)}</a>`
         : `<strong>${esc(r.Operator_Name)}</strong>`;
+      const profMatch = String(r.Author_Profile_URL || '').match(/profile\.php\?id=(\d{6,})/i);
+      const chatTid = r.Messenger_Thread_ID || ((st === 'Contacted' || st === 'Replied' || st === 'Quoted' || st === 'Booked') && profMatch ? profMatch[1] : '');
       return `<tr>
         <td class="mono">${esc(r.Rank)}</td>
         <td>
@@ -155,7 +157,7 @@
         </td>
         <td>
           <span class="badge ${stCls}">${esc(st)}</span>
-          ${r.Messenger_Thread_ID ? `<a class="badge blue" style="margin-left:4px" target="_blank" rel="noopener" href="https://www.facebook.com/messages/t/${esc(r.Messenger_Thread_ID)}">Open Chat</a>` : ''}
+          ${chatTid ? `<a class="badge blue" style="margin-left:4px" target="_blank" rel="noopener" href="https://www.facebook.com/messages/t/${esc(chatTid)}">Open Chat</a>` : ''}
           <div class="sub">C: ${esc(r.Comment_Status || 'Pending')} · DM: ${esc(r.DM_Status || 'Pending')}</div>
         </td>
       </tr>`;

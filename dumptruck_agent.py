@@ -720,13 +720,63 @@ def save_leads_csv(path: Path, rows: list[dict[str, str]]) -> None:
     _write_csv_atomic(Path(path), LEAD_FIELDS, normalized)
 
 
+def _active_account_label(profile_dir: str | Path | None = None) -> str:
+    """Return a short human-readable label for the active Chrome Facebook profile (e.g. 'fb-account-2')."""
+    p = resolve_profile_dir(profile_dir)
+    name = p.name.strip()
+    if not name or name.lower() == "chrome-dumptruck-fb-profile":
+        return "fb-account-1"
+    return name[:40]
+
+
+def _tag_notes_with_account(notes: str, account_label: str) -> str:
+    tag = f"[via {account_label}]"
+    clean = re.sub(r"\s*\[via [^\]]+\]", "", notes or "").strip()
+    return f"{tag} {clean}".strip()
+
+
+def _clean_operator_name(name: str) -> str:
+    """Strip stray surrounding/trailing quotes and noise punctuation from scraped FB Page/Author names."""
+    s = re.sub(r"\s+", " ", str(name or "")).strip()
+    s = re.sub(r'^["\'\u201c\u201d\.\s]+', "", s)
+    s = re.sub(r'["\'\u201c\u201d]+(?:\s*\.+)?\s*$', "", s)
+    s = s.rstrip(".,;:- ").strip()
+    return s
+
+
+def _extract_numeric_profile_id(profile_url: str) -> str:
+    raw = str(profile_url or "").strip()
+    m = re.search(r"(?:profile\.php\?id=|/marketplace/profile/|/groups/[^/]+/user/)(\d{6,})", raw, re.I)
+    return m.group(1) if m else ""
+
+
+def release_stale_pending_claims(
+    leads_csv: Path = DEFAULT_LEADS_CSV,
+    state_path: Path = dumptruck_state.DEFAULT_STATE_FILE,
+) -> int:
+    """Release stale local `claimed_posts` entries for rows that are still Pending in CSV (never touches Contacted/Quoted)."""
+    leads = load_leads_csv(leads_csv)
+    state = dumptruck_state.load_state(state_path)
+    claimed = state.setdefault("claimed_posts", {})
+    released = 0
+    for row in leads:
+        if (row.get("Outreach_Status") or "Pending").strip() == "Pending":
+            pk = _make_post_key(row)
+            if pk in claimed:
+                del claimed[pk]
+                released += 1
+    if released:
+        dumptruck_state.save_state(state, state_path)
+    return released
+
+
 def retry_failed_leads(
     leads_csv: Path = DEFAULT_LEADS_CSV,
     state_path: Path = dumptruck_state.DEFAULT_STATE_FILE,
     *,
     base_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Reset Failed/Restricted leads back to Pending and release ONLY their local + cloud claim locks for retry."""
+    """Reset Failed/Restricted leads back to Pending and release ONLY their local + cloud claim locks (plus stale Pending locks)."""
     leads_csv = Path(leads_csv)
     state_path = Path(state_path)
     root = Path(base_dir) if base_dir else (state_path.parent.parent if state_path.parent.name.lower() == "data" else state_path.parent)
@@ -736,30 +786,35 @@ def retry_failed_leads(
 
     protected_statuses = {"Contacted", "Replied", "Quoted", "Booked"}
     reset_rows: list[dict[str, str]] = []
+    stale_unlocked = 0
     for row in leads:
-        st = (row.get("Outreach_Status") or "").strip()
+        st = (row.get("Outreach_Status") or "Pending").strip()
         dm_st = (row.get("DM_Status") or "").strip()
-        is_failed = st in ("Failed", "Restricted") or (dm_st == "Restricted" and st not in protected_statuses)
-        if not is_failed:
-            continue
-        row["Outreach_Status"] = "Pending"
-        if (row.get("Comment_Status") or "").strip() != "Sent":
-            row["Comment_Status"] = "Pending"
-        if dm_st != "Sent":
-            row["DM_Status"] = "Pending"
         pk = _make_post_key(row)
-        if pk in claimed:
+        is_failed = st in ("Failed", "Restricted") or (dm_st == "Restricted" and st not in protected_statuses)
+        if is_failed:
+            row["Outreach_Status"] = "Pending"
+            if (row.get("Comment_Status") or "").strip() != "Sent":
+                row["Comment_Status"] = "Pending"
+            if dm_st != "Sent":
+                row["DM_Status"] = "Pending"
+            if pk in claimed:
+                del claimed[pk]
+            reset_rows.append(row)
+        elif st == "Pending" and pk in claimed:
             del claimed[pk]
-        reset_rows.append(row)
+            stale_unlocked += 1
 
-    if reset_rows:
-        save_leads_csv(leads_csv, leads)
+    if reset_rows or stale_unlocked:
+        if reset_rows:
+            save_leads_csv(leads_csv, leads)
         dumptruck_state.save_state(state, state_path)
 
     cloud_reset = dumptruck_hub_client.release_failed_leads(base_dir=root)
     return {
         "ok": True,
         "reset_count": len(reset_rows),
+        "stale_unlocked": stale_unlocked,
         "cloud_reset": cloud_reset,
         "operators": [r.get("Operator_Name", "") for r in reset_rows],
     }
@@ -789,7 +844,7 @@ def _canonical_profile_url(url: str) -> str:
 
 def merge_lead(rows: list[dict[str, str]], candidate: dict[str, Any]) -> bool:
     norm_post = dumptruck_safety.normalize_fb_post_url(str(candidate.get("Post_URL") or ""))
-    op_name = str(candidate.get("Operator_Name") or "").strip()
+    op_name = _clean_operator_name(str(candidate.get("Operator_Name") or ""))
     author_url = _canonical_profile_url(str(candidate.get("Author_Profile_URL") or ""))
     cand_phone = _normalize_ph_phone(str(candidate.get("Phone_Number") or ""))
     if not op_name and not norm_post:
@@ -1456,7 +1511,9 @@ async def _extract_pages_from_search(cdp: CDPSession) -> list[dict[str, str]]:
     if isinstance(raw, list):
         for item in raw:
             if isinstance(item, dict) and item.get("author_name"):
-                out.append(normalize_scraped_post(item, default_group_name="Facebook Page"))
+                item["author_name"] = _clean_operator_name(item.get("author_name") or "")
+                if item["author_name"]:
+                    out.append(normalize_scraped_post(item, default_group_name="Facebook Page"))
     return out
 
 
@@ -2131,7 +2188,7 @@ async def _send_messenger_dm_from_profile_or_thread(
     await cdp.clear_focused_input()
     await cdp.insert_text_and_enter(dm_text, submit=send)
 
-    # Poll window.location.href up to 6s on live send to capture FB's async /messages/new/ -> /messages/e2ee/t/<id>/ redirect
+    # Poll window.location.href up to 6s on live send, then inspect open chat dock link, then numeric profile_id fallback
     captured_tid = thread_id
     if send:
         for _ in range(12):
@@ -2141,6 +2198,21 @@ async def _send_messenger_dm_from_profile_or_thread(
             if found_tid:
                 captured_tid = found_tid
                 break
+        if not captured_tid:
+            # Inspect ONLY open Messenger chat popup dock (role="dialog"), never the left sidebar
+            dock_href = await cdp.eval(
+                """(function(){
+                  var dialogs = Array.prototype.slice.call(document.querySelectorAll('div[role="dialog"]'));
+                  for (var i = dialogs.length - 1; i >= 0; i--) {
+                    var a = dialogs[i].querySelector('a[href*="/messages/t/"], a[href*="/messages/e2ee/t/"]');
+                    if (a && a.href) return a.href;
+                  }
+                  return '';
+                })()"""
+            )
+            captured_tid = dumptruck_safety.extract_messenger_thread_id(str(dock_href or ""))
+        if not captured_tid and profile_url:
+            captured_tid = _extract_numeric_profile_id(profile_url)
     else:
         await asyncio.sleep(0.5)
         cur_url = str(await cdp.eval("window.location.href") or "")
@@ -2167,6 +2239,7 @@ async def run_engage(args: argparse.Namespace) -> dict[str, Any]:
 
     state = dumptruck_state.load_state(state_path)
     today = datetime.date.today().isoformat()
+    account_label = _active_account_label(getattr(args, "profile_dir", ""))
     result = {"previewed": 0, "sent": 0, "skipped": 0, "stop": ""}
 
     if not preview_only:
@@ -2303,11 +2376,12 @@ async def run_engage(args: argparse.Namespace) -> dict[str, Any]:
                         comment_ok = ok_c
                         if not ok_c:
                             comment_err = status_c
-                        print(f"  [Comment -> {row.get('Operator_Name')}] {status_c}")
+                        print(f"  [Comment -> {row.get('Operator_Name')}] {status_c}", flush=True)
                         if send and ok_c:
                             row["Comment_Status"] = "Sent"
                             row["Outreach_Status"] = "Contacted"
                             row["Date_Contacted"] = today
+                            row["Notes"] = _tag_notes_with_account(row.get("Notes") or "", account_label)
                             dumptruck_state.record_recent_outreach(state, "comment", draft["comment"])
                             save_leads_csv(leads_csv, leads)
 
@@ -2341,11 +2415,12 @@ async def run_engage(args: argparse.Namespace) -> dict[str, Any]:
                         if captured_tid:
                             row["Messenger_Thread_ID"] = captured_tid
                             state.setdefault("thread_to_lead", {})[captured_tid] = row.get("Operator_Name", "")
-                        print(f"  [Messenger DM -> {row.get('Operator_Name')}] {status_d} (tid={captured_tid or 'pending'})")
+                        print(f"  [Messenger DM -> {row.get('Operator_Name')}] {status_d} (tid={captured_tid or 'pending'})", flush=True)
                         if send and dm_ok:
                             row["DM_Status"] = "Sent"
                             row["Outreach_Status"] = "Contacted"
                             row["Date_Contacted"] = today
+                            row["Notes"] = _tag_notes_with_account(row.get("Notes") or "", account_label)
                             dumptruck_state.record_recent_outreach(state, "dm", draft["dm"])
                             save_leads_csv(leads_csv, leads)
                         elif send and status_d == "message_button_not_found":
@@ -2389,7 +2464,7 @@ async def run_engage(args: argparse.Namespace) -> dict[str, Any]:
                         break
                     if (comment_ok or dm_ok) and idx < len(candidates) - 1 and delay > 0:
                         jitter = delay * random.uniform(0.85, 1.3)
-                        print(f"  [Throttle] Sleeping {jitter:.1f}s before next operator...")
+                        print(f"  [Throttle] Sleeping {jitter:.1f}s before next operator...", flush=True)
                         await asyncio.sleep(jitter)
                 else:
                     if gate_hit:

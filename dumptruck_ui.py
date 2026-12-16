@@ -319,7 +319,8 @@ def _spawn_action(base_dir: Path, action: str) -> tuple[bool, str]:
     log_path = base_dir / "data" / "dumptruck_live.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_fh = log_path.open("a", encoding="utf-8")
-    kwargs: dict[str, Any] = {"cwd": str(base_dir), "stdout": log_fh, "stderr": log_fh}
+    sub_env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+    kwargs: dict[str, Any] = {"cwd": str(base_dir), "stdout": log_fh, "stderr": log_fh, "env": sub_env}
     if sys.platform == "win32":
         kwargs["creationflags"] = (
             getattr(subprocess, "DETACHED_PROCESS", 0)
@@ -446,13 +447,16 @@ def create_server(
                     base_dir=root,
                 )
                 n_loc = int(res_rf.get("reset_count") or 0)
+                n_stale = int(res_rf.get("stale_unlocked") or 0)
                 n_cld = int(res_rf.get("cloud_reset") or 0)
-                msg = (
-                    f"Reset {n_loc} failed lead(s) back to Pending"
-                    + (f" (+{n_cld} unlocked in Railway Hub)" if n_cld else "")
-                    if (n_loc or n_cld)
-                    else "No Failed or Restricted leads to retry."
-                )
+                parts_m = []
+                if n_loc:
+                    parts_m.append(f"Reset {n_loc} failed lead(s) to Pending")
+                if n_stale:
+                    parts_m.append(f"unlocked {n_stale} stale Pending lead(s)")
+                if n_cld:
+                    parts_m.append(f"+{n_cld} unlocked in Railway Hub")
+                msg = ", ".join(parts_m) if parts_m else "No Failed or stale Pending leads to retry."
                 dumptruck_jobs.log_line("UI", msg, base_dir=root)
                 self._send_json({**res_rf, "message": msg})
                 return
@@ -465,11 +469,16 @@ def create_server(
                     today = datetime.date.today().isoformat()
                     st.setdefault("engage_counts_by_day", {})[today] = 0
                 dumptruck_state.save_state(st, st_path)
+                unlocked = dumptruck_agent.release_stale_pending_claims(
+                    leads_csv=root / "dumptruck_shortlist.csv",
+                    state_path=st_path,
+                )
                 if body.get("unpause", True):
                     (root / "data" / "PAUSE_AUTOMATION").unlink(missing_ok=True)
-                msg = "Account switch ready: 24h cooldown cleared & today's quota reset to 0 for the new Facebook account."
+                extra = f" Unlocked {unlocked} stale Pending lead(s)." if unlocked else ""
+                msg = f"Account switch ready: 24h cooldown cleared & today's quota reset to 0 for the new Facebook account.{extra}"
                 dumptruck_jobs.log_line("UI", msg, base_dir=root)
-                self._send_json({"ok": True, "message": msg})
+                self._send_json({"ok": True, "stale_unlocked": unlocked, "message": msg})
                 return
 
             if path == "/api/action":

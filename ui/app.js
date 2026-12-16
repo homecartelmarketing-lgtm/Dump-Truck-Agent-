@@ -167,6 +167,11 @@
         ? `<div style="margin-top:4px"><span class="badge ${pgCls}">${escapeHtml(pg.label)}</span></div>`
         : '';
 
+      const profIdMatch = String(r.Author_Profile_URL || '').match(/profile\.php\?id=(\d{6,})/i);
+      const chatTid = r.Messenger_Thread_ID || ((st === 'Contacted' || st === 'Replied' || st === 'Quoted' || st === 'Booked') && profIdMatch ? profIdMatch[1] : '');
+      const viaMatch = String(r.Notes || '').match(/\[via ([^\]]+)\]/);
+      const viaBadge = viaMatch ? `<span class="badge" style="margin-left:4px">via ${escapeHtml(viaMatch[1])}</span>` : '';
+
       return `<tr>
         <td class="mono">${escapeHtml(r.Rank)}</td>
         <td>
@@ -186,7 +191,7 @@
         </td>
         <td>
           <span class="badge ${stCls}">${escapeHtml(st)}</span>
-          ${r.Messenger_Thread_ID ? `<a class="badge blue" style="margin-left:4px;text-decoration:none" target="_blank" rel="noopener" href="https://www.facebook.com/messages/t/${escapeHtml(r.Messenger_Thread_ID)}">Open Chat</a>` : ''}
+          ${chatTid ? `<a class="badge blue" style="margin-left:4px;text-decoration:none" target="_blank" rel="noopener" href="https://www.facebook.com/messages/t/${escapeHtml(chatTid)}">Open Chat</a>` : ''}${viaBadge}
           <div style="font-size:11px;color:var(--muted);margin-top:3px">C: ${escapeHtml(r.Comment_Status || 'Pending')} · DM: ${escapeHtml(r.DM_Status || 'Pending')}</div>
         </td>
       </tr>`;

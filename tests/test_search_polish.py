@@ -84,3 +84,46 @@ def test_lf_post_detection_and_yield_weighted_group_rotation():
     # Proven high-yield group MUST come first and g_cold (streak=5) MUST be cooled down on cycle 1
     assert ids[0] == "g_hot"
     assert "g_cold" not in ids
+
+
+def test_live_run_fixes_driver_group_clean_name_profile_tid_and_stale_claims(tmp_path):
+    import dumptruck_agent
+    import dumptruck_safety
+    import dumptruck_state
+
+    # 1. Driver community group excluded
+    ok_drv, _ = dumptruck_safety.is_relevant_dumptruck_group("samahan ng dumptruck driver 10/12 weler")
+    assert ok_drv is False
+
+    # 2. Clean scraped Facebook Page name strips trailing quotes/dots
+    assert dumptruck_agent._clean_operator_name('HEAVY Equipment/dump TRUCK Rental"".') == "HEAVY Equipment/dump TRUCK Rental"
+    assert dumptruck_agent._clean_operator_name("  “Luzon Hauling.”  ") == "Luzon Hauling"
+
+    # 3. Numeric profile ID fallback for Tier-2 Messenger chat links
+    assert dumptruck_agent._extract_numeric_profile_id("https://www.facebook.com/profile.php?id=61594342214060") == "61594342214060"
+    assert dumptruck_agent._extract_numeric_profile_id("https://www.facebook.com/groups/123/user/100069223932204/") == "100069223932204"
+
+    # 4. Account label tag in Notes is clean and idempotent
+    tagged = dumptruck_agent._tag_notes_with_account("Qualified (high): HOWO 10W", "fb-account-2")
+    assert tagged.startswith("[via fb-account-2]")
+    assert dumptruck_agent._tag_notes_with_account(tagged, "fb-account-2").count("[via ") == 1
+
+    # 5. Stale Pending claim released while Contacted claim stays protected
+    csv_path = tmp_path / "leads.csv"
+    st_path = tmp_path / "state.json"
+    row_pending = {"Operator_Name": "Ando Dee P. Ramos", "Author_Profile_URL": "https://www.facebook.com/profile.php?id=100069223932204", "Outreach_Status": "Pending"}
+    row_done = {"Operator_Name": "Andi To Sales Rental", "Author_Profile_URL": "https://www.facebook.com/profile.php?id=61594342214060", "Outreach_Status": "Contacted"}
+    dumptruck_agent.save_leads_csv(csv_path, [row_pending, row_done])
+    st = dumptruck_state.load_state(st_path)
+    pk_pending = dumptruck_agent._make_post_key(row_pending)
+    pk_done = dumptruck_agent._make_post_key(row_done)
+    dumptruck_state.claim_post_engagement(st, pk_pending, "dm")
+    dumptruck_state.claim_post_engagement(st, pk_done, "dm")
+    dumptruck_state.save_state(st, st_path)
+
+    released = dumptruck_agent.release_stale_pending_claims(csv_path, st_path)
+    assert released == 1
+    st2 = dumptruck_state.load_state(st_path)
+    assert not dumptruck_state.is_post_claimed(st2, pk_pending, "dm")
+    assert dumptruck_state.is_post_claimed(st2, pk_done, "dm")
+

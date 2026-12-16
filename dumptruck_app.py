@@ -199,7 +199,8 @@ class BuiltinScheduler:
         log_path = self.base_dir / "data" / "dumptruck_live.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_fh = log_path.open("a", encoding="utf-8")
-        kwargs: dict[str, Any] = {"cwd": str(self.base_dir), "stdout": log_fh, "stderr": log_fh}
+        sub_env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        kwargs: dict[str, Any] = {"cwd": str(self.base_dir), "stdout": log_fh, "stderr": log_fh, "env": sub_env}
         if sys.platform == "win32":
             kwargs["creationflags"] = (
                 getattr(subprocess, "DETACHED_PROCESS", 0)
@@ -234,7 +235,8 @@ class BuiltinScheduler:
         log_path = self.base_dir / "data" / "dumptruck_live.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_fh = log_path.open("a", encoding="utf-8")
-        kwargs: dict[str, Any] = {"cwd": str(self.base_dir), "stdout": log_fh, "stderr": log_fh}
+        sub_env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        kwargs: dict[str, Any] = {"cwd": str(self.base_dir), "stdout": log_fh, "stderr": log_fh, "env": sub_env}
         if sys.platform == "win32":
             kwargs["creationflags"] = (
                 getattr(subprocess, "DETACHED_PROCESS", 0)

@@ -239,6 +239,7 @@ _GROUP_INCLUDE_RE = re.compile(
 _GROUP_EXCLUDE_RE = re.compile(
     r"(?:\b(?:lipat[\-\s]?bahay|spare\s*parts|all\s+parts|engine\s+parts|truckspotters?|driver(?:s)?\s*(?:&|and)?\s*helper|"
     r"driver\s+hiring|job\s+hiring|urgent\s+hiring|dropside|backload|cargo\s+truck|"
+    r"samahan\s+ng\b.*\bdriver|dumptruck\s+driver|dump\s*truck\s+driver|truck\s+driver(?:s)?\b|"
     r"surplus|bentahan|junk\s*shop|disposal|buy\s*(?:n|&|and)\s*sell|trucks?\s+for\s+sale|"
     r"elf\s+truck|mini\s*dump(?:truck)?|for\s+sale\s+philippines)\b|"
     r"\bfor\s+sale\s*\(philippines\)|\bfor\s+sale\s*!?\s*$)",
@@ -263,7 +264,7 @@ def is_relevant_dumptruck_group(group_name: str, group_url: str = "") -> tuple[b
         return False, "non-trucking/personal group excluded"
     if _GROUP_EXCLUDE_RE.search(blob):
         # Never allow dropside/parts/for-sale-only/buy-n-sell groups even if "10 wheeler" appears in name
-        hard_exclude = bool(re.search(r"\b(?:dropside|all\s+parts|spare\s*parts|engine\s+parts|trucks?\s+for\s+sale|buy\s*(?:n|&|and)\s*sell)\b", blob, re.I))
+        hard_exclude = bool(re.search(r"\b(?:dropside|all\s+parts|spare\s*parts|engine\s+parts|trucks?\s+for\s+sale|buy\s*(?:n|&|and)\s*sell|samahan\s+ng\b.*\bdriver|dumptruck\s+driver|dump\s*truck\s+driver)\b", blob, re.I))
         if hard_exclude or not (has_dump and re.search(r"\b(?:rent|rental|hauling|project)\b", blob, re.I)):
             return False, "non-rental/lipat-bahay/mini-dump/driver-hiring/sale-only group excluded"
     if _GROUP_BOOM_ONLY_RE.search(blob) and not (has_dump or has_heavy):
