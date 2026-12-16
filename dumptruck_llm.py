@@ -289,7 +289,7 @@ OUTREACH_STYLES: tuple[tuple[str, str], ...] = (
     ("unit_specific", "Start immediately by referencing the specific truck brand/capacity seen in the post."),
     ("location_first", "Open by asking about availability in the operator's area/location."),
     ("short_direct", "Ultra-concise 1-2 line inquiry with zero fluff, high reply rate."),
-    ("budget_friendly", "Directly ask in a friendly way if their 10W 18 CBM+ unit fits a <= PHP 15,000 budget."),
+    ("budget_friendly", "Politely ask for their best/lowest daily or monthly project rate for a 10W 18 CBM+ dump truck without mentioning a hard price cap yet."),
     ("warm_formal", "Professional Filipino company buyer tone ('Good day po, inquiring for our project...')."),
     ("curious_availability", "Ask first how many 10W dump truck units are currently vacant/ready to haul."),
     ("conversational_short", "Natural chatty Tagalog ('Kamusta po, tanong ko lang kung bakante pa...')."),
@@ -370,22 +370,22 @@ def _build_dynamic_fallback_outreach(
             f"Bossing{hi_name}, available pa ba for rent yung {cap_txt} dump body{loc_phrase}? Pa-check po PM salamat!",
             f"Good pm po{hi_name}! Interested kami sa {cap_txt} {truck_hint}{loc_phrase}, nag-iwan po ako ng message sa inbox.",
             f"Hello po{hi_name}, tanong ko lang kung ready to deploy pa yung {cap_txt} dump truck{loc_phrase}? Nag-PM na po ako.",
-            f"Sir{hi_name}, pasok po kaya sa 15k pababa yung {cap_txt} dump truck niyo{loc_phrase}? Pa-check po ng Messenger.",
+            f"Sir{hi_name}, magkano po daily/monthly rate ng {cap_txt} dump truck niyo{loc_phrase}? Pa-check po ng Messenger.",
             f"Hi{hi_name}, inquiring lang po sa {truck_hint} ({cap_txt}) for hauling{loc_phrase}. Sent you a DM po!",
         ]
     else:
         pool = [
-            f"Hi{hi_name} po! Nakita ko post niyo about sa {truck_hint}{loc_phrase}. Naghahanap kami ng 10W standard dump truck ({cap_txt}, hindi wing type) — magkano po best rate niyo? Target po sana namin 15k pababa.",
+            f"Hi{hi_name} po! Nakita ko post niyo about sa {truck_hint}{loc_phrase}. Naghahanap kami ng 10W standard dump truck ({cap_txt}, hindi wing type) — available pa po ba at magkano po daily or monthly rate niyo?",
             f"Hello{hi_name}, mag-inquire lang po sa {truck_hint} ({cap_txt}) for rent{loc_phrase}. Available pa po ba units niyo at magkano po ang rate (with/without driver & diesel)?",
-            f"Boss{hi_name}, kamusta po? Tanong lang kung bakante pa yung {cap_txt} dump truck niyo{loc_phrase} (hindi wing van). Kaya po kaya ng around 15,000 pababa ang rate?",
+            f"Boss{hi_name}, kamusta po? Tanong lang kung bakante pa yung {cap_txt} dump truck niyo{loc_phrase} (hindi wing van) at magkano po ang rental rate?",
             f"Good day{hi_name} po! Nagso-source po kami ng {cap_txt} 10-wheeler dump body{loc_phrase}. Pwede po malaman best PHP rate niyo at kung ilang units ang ready to deploy?",
-            f"Hi po{hi_name}, saw your listing for {truck_hint}{loc_phrase}. Looking for {cap_txt} standard dump truck (no wing type) with budget around PHP 15k pababa — pwede po makahingi ng quote?",
+            f"Hi po{hi_name}, saw your listing for {truck_hint}{loc_phrase}. Looking for {cap_txt} standard dump truck (no wing type) — pwede po makahingi ng daily/per-trip or monthly quote?",
             f"Sir/Ma'am{hi_name}, available pa po ba yung {cap_txt} dump truck rental niyo{loc_phrase}? Pa-share naman po ng rate at kung saan garahe ng units, salamat!",
             f"Hello po{hi_name}! Interested kami mag-rent ng {cap_txt} 10W dump truck{loc_phrase} (standard dump body lang po). Magkano po daily/per-trip rate niyo at kasama na po ba driver?",
-            f"Kamusta{hi_name} po! Inquiring sa {truck_hint} ({cap_txt}) for rent{loc_phrase}. Target budget ng project namin ay 15k pababa — ano pong best rate at inclusions niyo?",
+            f"Kamusta{hi_name} po! Inquiring sa {truck_hint} ({cap_txt}) for rent{loc_phrase}. Ano pong best rate at inclusions niyo (driver/diesel)?",
             f"Good pm{hi_name} po, tanong ko lang kung may available kayong {cap_txt} 10-wheeler dump truck{loc_phrase}? Pwede po pa-send ng rate at kung wet or dry lease?",
             f"Hi{hi_name}, naghahanap po kami ng {cap_txt} pataas na dump truck (hindi wing type){loc_phrase}. Magkano po pa-rent niyo at ilan units pa ang bakante ngayon?",
-            f"Boss{hi_name}, pwede po makahingi ng quotation para sa {truck_hint} ({cap_txt}){loc_phrase}? Mas okay po kung pasok sa 15k pababa — pa-advice na rin po kung may driver/fuel.",
+            f"Boss{hi_name}, pwede po makahingi ng quotation para sa {truck_hint} ({cap_txt}){loc_phrase}? Pa-advice na rin po ng best rate at kung may driver/fuel.",
             f"Hello{hi_name} po! Open pa po ba for hauling yung {cap_txt} dump truck niyo{loc_phrase}? Pa-share po ng best rate at location ng garahe para maisama namin sa shortlist.",
         ]
 
@@ -813,8 +813,9 @@ def draft_initial_outreach(
                 max_c = 280
             else:
                 task_note = (
-                    "Write ONE brand-new short, natural first cold Facebook Messenger DM (2-3 conversational sentences, 110-330 chars).\n"
-                    "NO numbered checklist (1. 2. 3.), NO robotic copy-paste wording. Ask availability + best PHP rate (target <= 15k pababa for 10W >=18 CBM standard dump truck, not wing type)."
+                    "Write ONE brand-new short, natural first cold Facebook Messenger DM (2-3 conversational sentences, 110-300 chars).\n"
+                    "NO numbered checklist (1. 2. 3.), NO robotic copy-paste wording. DO NOT mention '15k' or a budget cap on the first cold DM "
+                    "(ask naturally for availability + daily/monthly/per-trip PHP rate for a 10W >=18 CBM standard dump truck, not wing type — we negotiate <= 15k AFTER they reply)."
                 )
                 max_c = 500
 
