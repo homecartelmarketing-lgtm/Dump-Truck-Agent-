@@ -651,6 +651,11 @@ def cmd_send(args, env: dict[str, str]) -> int:
     for lead in leads:
         if args.only_failed_fb and lead["dm_status"].lower() not in ("restricted", "failed", "pending", ""):
             continue
+        if not args.all_numbers and any(
+            state["leads"].get(p, {}).get("status") in ("sent", "replied")
+            for p in lead["phones"]
+        ):
+            continue
         for phone in lead["phones"]:
             if phone in state["leads"]:
                 continue
