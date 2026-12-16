@@ -10,6 +10,7 @@ __pycache__/
 # Runtime state, logs, locks, digests
 data/
 wa-profile/
+google-profile/
 *.lock
 *.log
 *.tmp

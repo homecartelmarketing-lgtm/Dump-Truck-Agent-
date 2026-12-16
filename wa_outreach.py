@@ -41,6 +41,7 @@ SPEC_PATH = ROOT / "rental_spec.txt"
 PROFILE_DIR = ROOT / "wa-profile"
 DATA_DIR = ROOT / "data"
 STATE_PATH = DATA_DIR / "wa_state.json"
+GOOGLE_LEADS_CSV = DATA_DIR / "google_leads.csv"
 
 WA_URL = "https://web.whatsapp.com"
 PH_MOBILE_RE = re.compile(r"(?:\+?63|0)?9\d{9}\b")
@@ -170,12 +171,16 @@ def normalize_ph_mobile(raw: str) -> str | None:
     """Normalize a PH mobile string to `639XXXXXXXXX`, or None if invalid."""
     digits = re.sub(r"\D", "", raw or "")
     if len(digits) == 11 and digits.startswith("09"):
-        return "63" + digits[1:]
-    if len(digits) == 12 and digits.startswith("639"):
-        return digits
-    if len(digits) == 10 and digits.startswith("9"):
-        return "63" + digits
-    return None
+        norm = "63" + digits[1:]
+    elif len(digits) == 12 and digits.startswith("639"):
+        norm = digits
+    elif len(digits) == 10 and digits.startswith("9"):
+        norm = "63" + digits
+    else:
+        return None
+    if len(set(norm[3:])) <= 2:
+        return None
+    return norm
 
 
 def extract_phones_from_row(row: dict[str, str]) -> list[str]:
@@ -193,39 +198,66 @@ def extract_phones_from_row(row: dict[str, str]) -> list[str]:
     return found
 
 
-def load_leads(csv_path: Path = CSV_PATH) -> list[dict]:
-    if not csv_path.exists():
-        return []
+def load_leads(csv_path: Path = CSV_PATH,
+               google_csv_path: Path = GOOGLE_LEADS_CSV) -> list[dict]:
     leads: list[dict] = []
-    with csv_path.open(newline="", encoding="utf-8-sig") as fh:
-        for row in csv.DictReader(fh):
-            phones = extract_phones_from_row(row)
-            if not phones:
-                continue
-            leads.append({
-                "rank": (row.get("Rank") or "").strip(),
-                "operator_name": (row.get("Operator_Name") or "").strip(),
-                "truck_type": (row.get("Truck_Type") or "").strip(),
-                "capacity_cbm": (row.get("Truck_Capacity_CBM") or "").strip(),
-                "unit_count": (row.get("Unit_Count") or "").strip(),
-                "location": (row.get("Location") or "").strip(),
-                "dm_status": (row.get("DM_Status") or "").strip(),
-                "outreach_status": (row.get("Outreach_Status") or "").strip(),
-                "post_snippet": (row.get("Post_Snippet") or "").strip(),
-                "phones": phones,
-            })
+    seen_phones: set[str] = set()
+
+    if csv_path.exists():
+        with csv_path.open(newline="", encoding="utf-8-sig") as fh:
+            for row in csv.DictReader(fh):
+                phones = [p for p in extract_phones_from_row(row) if p not in seen_phones]
+                if not phones:
+                    continue
+                seen_phones.update(phones)
+                leads.append({
+                    "rank": (row.get("Rank") or "").strip(),
+                    "operator_name": (row.get("Operator_Name") or "").strip(),
+                    "truck_type": (row.get("Truck_Type") or "").strip(),
+                    "capacity_cbm": (row.get("Truck_Capacity_CBM") or "").strip(),
+                    "unit_count": (row.get("Unit_Count") or "").strip(),
+                    "location": (row.get("Location") or "").strip(),
+                    "dm_status": (row.get("DM_Status") or "").strip(),
+                    "outreach_status": (row.get("Outreach_Status") or "").strip(),
+                    "post_snippet": (row.get("Post_Snippet") or "").strip(),
+                    "phones": phones,
+                })
+
+    if google_csv_path.exists():
+        with google_csv_path.open(newline="", encoding="utf-8-sig") as fh:
+            for row in csv.DictReader(fh):
+                raw_mobs = [normalize_ph_mobile(x) for x in (row.get("Mobile_639") or "").split(";")]
+                phones = [p for p in raw_mobs if p and p not in seen_phones]
+                if not phones:
+                    phones = [p for p in extract_phones_from_row(row) if p not in seen_phones]
+                if not phones:
+                    continue
+                seen_phones.update(phones)
+                leads.append({
+                    "rank": f"G{row.get('Rank') or ''}".strip(),
+                    "operator_name": (row.get("Operator_Name") or "").strip(),
+                    "truck_type": (row.get("Category") or "Dump Truck Rental").strip(),
+                    "capacity_cbm": "",
+                    "unit_count": "",
+                    "location": (row.get("Location") or row.get("Address") or "Philippines").strip(),
+                    "dm_status": "GoogleMaps",
+                    "outreach_status": "Pending",
+                    "post_snippet": f"Google Maps PH: {row.get('Category', '')} at {row.get('Address', '')}",
+                    "phones": phones,
+                })
     return leads
 
 
 def lead_priority(lead: dict) -> tuple[int, int]:
-    """Send first to leads blocked/failed on FB Messenger, then Pending, then Sent."""
+    """Send first to FB Restricted/Failed/Pending, then GoogleMaps, then FB Sent."""
     dm = lead.get("dm_status", "").lower()
-    order = {"restricted": 0, "failed": 1, "pending": 2, "": 3, "sent": 4}
+    order = {"restricted": 0, "failed": 1, "pending": 2, "googlemaps": 3, "": 4, "sent": 5}
+    raw_rank = re.sub(r"\D", "", str(lead.get("rank") or ""))
     try:
-        rank = int(lead.get("rank") or 9999)
+        rank = int(raw_rank or 9999)
     except ValueError:
         rank = 9999
-    return (order.get(dm, 3), rank)
+    return (order.get(dm, 4), rank)
 
 
 # ------------------------------------------------------------------ LLM / copy
