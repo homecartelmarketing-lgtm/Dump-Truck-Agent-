@@ -231,6 +231,15 @@
         ${nh.thread_id ? `<a class="btn btn-secondary" target="_blank" rel="noopener" href="https://www.facebook.com/messages/t/${escapeHtml(nh.thread_id)}">Open</a>` : ''}
       </div>`);
     }
+    for (const ds of (st.debug_shots || []).slice(0, 6)) {
+      items.push(`<div class="att-item">
+        <div>
+          <strong>Flight Recorder: ${escapeHtml(ds.tag || 'debug')} · ${escapeHtml(ds.operator || 'page')}</strong>
+          <small>${escapeHtml(ds.at || '')} · ${escapeHtml(ds.reason || ds.url || '')}</small>
+        </div>
+        ${ds.screenshot ? `<a class="btn btn-secondary" target="_blank" rel="noopener" href="/api/debug-shots/${encodeURIComponent(ds.screenshot)}">View Shot</a>` : ''}
+      </div>`);
+    }
     box.innerHTML = items.length ? items.join('') : '<p class="empty-msg">No items waiting for human review.</p>';
   }
 

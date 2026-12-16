@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import csv
 import datetime
 import hashlib
@@ -467,6 +468,79 @@ class CDPSession:
                     "code": "Enter",
                 },
             )
+
+    async def capture_screenshot(self, out_path: Path) -> bool:
+        """Capture a PNG screenshot of the live Chrome :9227 viewport via CDP Page.captureScreenshot."""
+        try:
+            res = await self.send("Page.captureScreenshot", {"format": "png", "fromSurface": True}, timeout=10.0)
+            b64 = str((res or {}).get("data") or "")
+            if not b64:
+                return False
+            raw = base64.b64decode(b64)
+            out_path = Path(out_path)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(raw)
+            return True
+        except Exception:
+            return False
+
+
+async def record_debug_snapshot(
+    cdp: CDPSession | None,
+    *,
+    base_dir: Path = BASE_DIR,
+    tag: str = "error",
+    operator: str = "",
+    reason: str = "",
+    extra: dict[str, Any] | None = None,
+    max_shots: int = 40,
+) -> dict[str, Any]:
+    """Flight recorder: auto-capture a PNG screenshot + structured JSONL trace whenever outreach fails or hits a safety block."""
+    shots_dir = Path(base_dir) / "data" / "debug_shots"
+    shots_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    safe_tag = re.sub(r"[^a-z0-9_-]+", "_", (tag or "err").lower()).strip("_")[:28] or "err"
+    safe_op = re.sub(r"[^a-z0-9_-]+", "_", (operator or "page").lower()).strip("_")[:28] or "page"
+    filename = f"{stamp}_{safe_tag}_{safe_op}.png"
+    out_png = shots_dir / filename
+
+    cur_url = ""
+    shot_ok = False
+    if cdp is not None:
+        try:
+            cur_url = str(await cdp.eval("window.location.href") or "")
+        except Exception:
+            cur_url = ""
+        shot_ok = await cdp.capture_screenshot(out_png)
+
+    entry: dict[str, Any] = {
+        "at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "tag": safe_tag,
+        "operator": operator,
+        "reason": reason,
+        "url": cur_url[:300],
+        "screenshot": filename if shot_ok else "",
+        "extra": extra or {},
+    }
+    try:
+        log_jsonl = shots_dir / "flight_recorder.jsonl"
+        with log_jsonl.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+    # Auto-prune oldest PNGs beyond max_shots so disk usage stays tiny
+    try:
+        pngs = sorted(shots_dir.glob("*.png"), key=lambda p: p.stat().st_mtime)
+        if len(pngs) > max_shots:
+            for old in pngs[:-max_shots]:
+                old.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    if shot_ok:
+        print(f"  [Flight Recorder] Captured screenshot -> data/debug_shots/{filename} ({reason or safe_tag})", flush=True)
+    return entry
 
 
 def _handle_fb_gate(
@@ -2468,6 +2542,14 @@ async def run_engage(args: argparse.Namespace) -> dict[str, Any]:
                         comment_ok = ok_c
                         if not ok_c:
                             comment_err = status_c
+                            await record_debug_snapshot(
+                                cdp,
+                                base_dir=base_dir,
+                                tag="comment_fail",
+                                operator=op_name,
+                                reason=status_c,
+                                extra={"post_url": post_url},
+                            )
                         print(f"  [Comment -> {row.get('Operator_Name')}] {status_c}", flush=True)
                         if send and ok_c:
                             row["Comment_Status"] = "Sent"
@@ -2502,8 +2584,24 @@ async def run_engage(args: argparse.Namespace) -> dict[str, Any]:
                             url, txt = await cdp.page_url_and_text()
                             gate_hit = _handle_fb_gate(state, url, page_text=txt, context=f"dm:{row.get('Operator_Name')}", state_path=state_path)
                         dm_ok = ok_d and not gate_hit
-                        if not dm_ok and not gate_hit:
+                        if gate_hit:
+                            await record_debug_snapshot(
+                                cdp,
+                                base_dir=base_dir,
+                                tag=f"gate_{gate_hit}",
+                                operator=op_name,
+                                reason=status_d,
+                            )
+                        elif not dm_ok:
                             dm_err = status_d
+                            await record_debug_snapshot(
+                                cdp,
+                                base_dir=base_dir,
+                                tag=status_d or "dm_fail",
+                                operator=op_name,
+                                reason=status_d,
+                                extra={"profile_url": row.get("Author_Profile_URL") or ""},
+                            )
                         if captured_tid:
                             row["Messenger_Thread_ID"] = captured_tid
                             state.setdefault("thread_to_lead", {})[captured_tid] = row.get("Operator_Name", "")

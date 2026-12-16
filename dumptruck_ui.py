@@ -75,6 +75,27 @@ def _read_json_file(path: Path) -> dict[str, Any]:
         return {}
 
 
+def _read_debug_shots(base_dir: Path, limit: int = 10) -> list[dict[str, Any]]:
+    jsonl = Path(base_dir) / "data" / "debug_shots" / "flight_recorder.jsonl"
+    if not jsonl.exists():
+        return []
+    items: list[dict[str, Any]] = []
+    try:
+        for raw in jsonl.read_text(encoding="utf-8", errors="replace").splitlines()[-limit * 3 :]:
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                obj = json.loads(raw)
+                if isinstance(obj, dict):
+                    items.append(obj)
+            except json.JSONDecodeError:
+                continue
+    except OSError:
+        return []
+    return list(reversed(items[-limit:]))
+
+
 def _read_log_tail(log_path: Path, max_lines: int = 80) -> list[str]:
     if not log_path.exists():
         return []
@@ -286,6 +307,7 @@ def build_dashboard_state(
         "transcripts": list(reversed(state.get("transcripts") or []))[:20],
         "playbook": playbook,
         "logs": logs,
+        "debug_shots": _read_debug_shots(base_dir, limit=10),
         "drive_status": _read_json_file(base_dir / "data" / "drive_status.json"),
     }
 
@@ -390,6 +412,25 @@ def create_server(
                     probe_cdp=True,
                 )
                 self._send_json(snap)
+                return
+
+            if path.startswith("/api/debug-shots/"):
+                fname = Path(urllib.parse.unquote(path[len("/api/debug-shots/") :])).name
+                if not fname.endswith(".png") or "/" in fname or "\\" in fname or ".." in fname:
+                    self.send_error(HTTPStatus.BAD_REQUEST)
+                    return
+                shots_root = (root / "data" / "debug_shots").resolve()
+                target = (shots_root / fname).resolve()
+                if not str(target).startswith(str(shots_root)) or not target.is_file():
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+                raw_png = target.read_bytes()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(raw_png)))
+                self.end_headers()
+                self.wfile.write(raw_png)
                 return
 
             rel = "index.html" if path in ("", "/") else path.lstrip("/")
