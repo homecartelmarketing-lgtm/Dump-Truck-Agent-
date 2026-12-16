@@ -2033,24 +2033,115 @@ async def _post_comment_on_current_page(cdp: CDPSession, comment_text: str, *, s
     return True, "sent" if send else "dry_run_filled"
 
 
-async def _locate_messenger_composer(cdp: CDPSession) -> dict[str, Any]:
-    focus_dm_js = """(function(){
-      var boxes = Array.prototype.slice.call(document.querySelectorAll('div[role="textbox"][contenteditable="true"], div[data-lexical-editor="true"][contenteditable="true"]'));
-      for (var i = boxes.length - 1; i >= 0; i--) {
-        var al = (boxes[i].getAttribute('aria-label') || '').toLowerCase();
-        var ph = (boxes[i].getAttribute('aria-placeholder') || '').toLowerCase();
-        if (al.indexOf('message') !== -1 || ph.indexOf('message') !== -1 || al === 'aa') {
-          var r = boxes[i].getBoundingClientRect();
-          if (r.width > 40 && r.height > 10) {
-            boxes[i].focus();
-            return { ok: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
-          }
+def _recipient_header_matches(header_text: str, expected_recipient: str) -> bool:
+    """Strict recipient-name verification on the Messenger chat header before typing a single character."""
+    exp = _clean_operator_name(expected_recipient).lower()
+    if not exp or exp in ("facebook operator", "anonymous participant", "group member"):
+        return True
+    hdr = re.sub(r"\s+", " ", (header_text or "").lower()).strip()
+    if not hdr:
+        return False
+    # Exact substring match (e.g. "ando dee p. ramos" inside "ando dee p. ramos active now")
+    if exp in hdr:
+        return True
+    # Token-level match ignoring single-letter middle initials (e.g. "p.")
+    exp_toks = [t for t in re.findall(r"[a-z0-9]+", exp) if len(t) >= 2]
+    hdr_toks = set(re.findall(r"[a-z0-9]+", hdr))
+    if not exp_toks:
+        return False
+    if len(exp_toks) == 1:
+        return exp_toks[0] in hdr_toks
+    matched = sum(1 for t in exp_toks if t in hdr_toks)
+    # Require >= 2 matching tokens AND at least 67% of expected name tokens present in header
+    return matched >= 2 and (matched / len(exp_toks)) >= 0.67
+
+
+async def _close_all_chat_docks(cdp: CDPSession) -> int:
+    """Close ALL floating Facebook Messenger chat popup docks so a previous person's chat can NEVER receive the next DM."""
+    close_js = """(function(){
+      var clicked = 0;
+      var sels = [
+        '[aria-label="Close chat"]',
+        '[aria-label="Close tab"]',
+        '[aria-label*="Close chat" i]',
+        'div[role="dialog"] [aria-label="Close"]'
+      ];
+      var btns = Array.prototype.slice.call(document.querySelectorAll(sels.join(',')));
+      for (var i = 0; i < btns.length; i++) {
+        var r = btns[i].getBoundingClientRect();
+        if (r.width > 8 && r.height > 8) {
+          btns[i].click();
+          clicked++;
         }
       }
-      return { ok: false };
+      return clicked;
     })()"""
-    res = await cdp.eval(focus_dm_js)
-    return res if isinstance(res, dict) else {"ok": False}
+    total = 0
+    for _ in range(3):
+        n = int(await cdp.eval(close_js) or 0)
+        total += n
+        if n == 0:
+            break
+        await asyncio.sleep(0.45)
+    return total
+
+
+async def _locate_messenger_composer(cdp: CDPSession, expected_recipient: str = "") -> dict[str, Any]:
+    """Locate a visible Messenger composer textbox AND strictly verify its chat header matches `expected_recipient`."""
+    inspect_js = """(function(){
+      var boxes = Array.prototype.slice.call(document.querySelectorAll('div[role="textbox"][contenteditable="true"], div[data-lexical-editor="true"][contenteditable="true"]'));
+      var cands = [];
+      for (var i = boxes.length - 1; i >= 0; i--) {
+        var box = boxes[i];
+        var al = (box.getAttribute('aria-label') || '').toLowerCase();
+        var ph = (box.getAttribute('aria-placeholder') || '').toLowerCase();
+        if (al.indexOf('message') === -1 && ph.indexOf('message') === -1 && al !== 'aa') continue;
+        var br = box.getBoundingClientRect();
+        if (br.width < 40 || br.height < 10) continue;
+
+        // Walk up to the enclosing chat popup dock or main Messenger thread container
+        var container = box.closest('[role="dialog"], [aria-label*="Conversation with" i], [role="main"]') || document.body;
+        var cr = container.getBoundingClientRect();
+        var parts = [];
+        var cLabel = container.getAttribute('aria-label') || '';
+        if (cLabel) parts.push(cLabel);
+        // Inspect ONLY header elements in the top 130px of the chat container (NEVER message bubbles!)
+        var headerNodes = Array.prototype.slice.call(container.querySelectorAll('h1, h2, h3, h4, a[href], span[dir="auto"]'));
+        for (var h = 0; h < headerNodes.length; h++) {
+          var nr = headerNodes[h].getBoundingClientRect();
+          if (nr.width < 10 || nr.height < 8) continue;
+          if ((nr.top - cr.top) <= 135 && nr.bottom < (br.top - 20)) {
+            var nt = (headerNodes[h].innerText || '').trim();
+            if (nt && nt.length >= 2 && nt.length <= 120) parts.push(nt);
+          }
+        }
+        cands.push({
+          x: br.left + br.width / 2,
+          y: br.top + br.height / 2,
+          header: parts.join(' | ').slice(0, 400),
+          is_dialog: container.getAttribute('role') === 'dialog'
+        });
+      }
+      return cands;
+    })()"""
+    cands = await cdp.eval(inspect_js)
+    if not isinstance(cands, list) or not cands:
+        return {"ok": False}
+
+    clean_exp = _clean_operator_name(expected_recipient)
+    if not clean_exp or clean_exp.lower() in ("facebook operator", "anonymous participant", "group member"):
+        first = cands[0]
+        return {"ok": True, "x": first["x"], "y": first["y"], "header": first.get("header", "")}
+
+    for cand in cands:
+        hdr = str(cand.get("header") or "")
+        if _recipient_header_matches(hdr, clean_exp):
+            return {"ok": True, "x": cand["x"], "y": cand["y"], "header": hdr}
+
+    # HARD SAFETY ABORT: Composer(s) exist on page, but NONE of their chat headers match expected_recipient!
+    headers_seen = [str(c.get("header") or "")[:80] for c in cands]
+    print(f"  [Safety Lock] Blocked wrong-recipient composer! Expected='{clean_exp}', open headers={headers_seen}", flush=True)
+    return {"ok": False, "mismatch": True, "headers_seen": headers_seen}
 
 
 async def _send_messenger_dm_from_profile_or_thread(
@@ -2065,14 +2156,16 @@ async def _send_messenger_dm_from_profile_or_thread(
     context: str = "dm",
     operator_name: str = "",
 ) -> tuple[bool, str, str]:
-    """Open Facebook Messenger chat strictly via facebook.com (never messenger.com), fill & optionally send.
+    """Open Facebook Messenger chat strictly via facebook.com (never messenger.com), verify recipient header, fill & send.
 
-    3-tier fallback:
+    3-tier fallback (every tier enforces strict recipient-header verification before typing!):
       1. Existing `thread_id` -> `facebook.com/messages/t/<thread_id>`
-      2. `profile_url` -> click `Message` button (Pages & friends)
-      3. `facebook.com/messages/new/` -> exact-name recipient match under `Send message to` (non-friend personal profiles)
+      2. `profile_url` -> close ALL old chat docks first, click profile `Message` button, verify dock header == operator
+      3. `facebook.com/messages/new/` -> exact-name recipient match under `Send message to` + verify header == operator
     """
     dm_box: dict[str, Any] = {"ok": False}
+    clean_op = _clean_operator_name(operator_name)
+    used_profile_dock = False
 
     if thread_id:
         target_url = f"https://www.facebook.com/messages/t/{thread_id}"
@@ -2083,7 +2176,7 @@ async def _send_messenger_dm_from_profile_or_thread(
             if gate:
                 return False, f"gate:{gate}", thread_id
         await _dismiss_fb_scam_modal(cdp)
-        dm_box = await _locate_messenger_composer(cdp)
+        dm_box = await _locate_messenger_composer(cdp, expected_recipient=clean_op)
 
     if not dm_box.get("ok") and profile_url and dumptruck_safety.is_allowed_facebook_url(profile_url):
         await cdp.navigate(profile_url, wait_s=4.5)
@@ -2092,14 +2185,17 @@ async def _send_messenger_dm_from_profile_or_thread(
             gate = _handle_fb_gate(state, u, page_text=t, context=context, state_path=state_path)
             if gate:
                 return False, f"gate:{gate}", thread_id
+        # CRITICAL: Close ALL leftover floating Messenger chat docks from previous leads BEFORE clicking Message!
+        await _close_all_chat_docks(cdp)
         click_msg_js = """(function(){
           var btns = Array.prototype.slice.call(document.querySelectorAll('div[role="button"], a[role="button"]'));
           for (var i = 0; i < btns.length; i++) {
+            if (btns[i].closest('div[role="dialog"]')) continue;
             var t = (btns[i].innerText || '').trim().toLowerCase();
             var al = (btns[i].getAttribute('aria-label') || '').trim().toLowerCase();
             if (t === 'message' || al === 'message' || t === 'send message' || al === 'send message') {
               var r = btns[i].getBoundingClientRect();
-              if (r.width > 20 && r.height > 10 && r.top > 80) {
+              if (r.width > 20 && r.height > 10 && r.top > 80 && r.top < 750) {
                 return { ok: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
               }
             }
@@ -2116,9 +2212,10 @@ async def _send_messenger_dm_from_profile_or_thread(
                 if gate:
                     return False, f"gate:{gate}", thread_id
             await _dismiss_fb_scam_modal(cdp)
-            dm_box = await _locate_messenger_composer(cdp)
+            dm_box = await _locate_messenger_composer(cdp, expected_recipient=clean_op)
+            if dm_box.get("ok"):
+                used_profile_dock = True
 
-    clean_op = (operator_name or "").strip()
     if not dm_box.get("ok") and clean_op and len(clean_op) >= 4 and clean_op.lower() != "facebook operator":
         await cdp.navigate("https://www.facebook.com/messages/new/", wait_s=4.5)
         if state is not None:
@@ -2169,19 +2266,11 @@ async def _send_messenger_dm_from_profile_or_thread(
             if isinstance(picked, dict) and picked.get("ok"):
                 await asyncio.sleep(3.0)
                 await _dismiss_fb_scam_modal(cdp)
-                # Guard: confirm the active To:/chat pane actually shows the exact selected recipient before locating composer
-                verify_js = (
-                    "(function(){"
-                    f"var target = {target_json};"
-                    "var main = document.querySelector('div[role=\"main\"]') || document.body;"
-                    "return ((main && main.innerText) || '').toLowerCase().indexOf(target) !== -1;"
-                    "})()"
-                )
-                if await cdp.eval(verify_js):
-                    dm_box = await _locate_messenger_composer(cdp)
+                dm_box = await _locate_messenger_composer(cdp, expected_recipient=clean_op)
 
     if not dm_box.get("ok"):
-        return False, "message_button_not_found", thread_id
+        err_reason = "recipient_mismatch" if dm_box.get("mismatch") else "message_button_not_found"
+        return False, err_reason, thread_id
 
     await cdp.click_point(dm_box["x"], dm_box["y"])
     await asyncio.sleep(0.4)
@@ -2217,6 +2306,9 @@ async def _send_messenger_dm_from_profile_or_thread(
         await asyncio.sleep(0.5)
         cur_url = str(await cdp.eval("window.location.href") or "")
         captured_tid = dumptruck_safety.extract_messenger_thread_id(cur_url) or thread_id
+
+    if used_profile_dock:
+        await _close_all_chat_docks(cdp)
     return True, ("sent" if send else "dry_run_filled"), captured_tid
 
 
