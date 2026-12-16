@@ -746,6 +746,88 @@ def cmd_send(args, env: dict[str, str]) -> int:
     return 0
 
 
+def _scan_unread_and_reply(page: Page, env: dict[str, str], check_all: bool = False) -> int:
+    """Inspect unread (or all visible) #pane-side chats matching tracked leads and reply."""
+    state = load_state()
+    tracked = {p: rec for p, rec in state["leads"].items() if rec.get("status") in ("sent", "replied")}
+    if not tracked:
+        return 0
+
+    used_unread_filter = False
+    if not check_all:
+        try:
+            uf = page.locator('#label_item_1, button:has-text("Unread")').first
+            if uf.is_visible(timeout=1000):
+                uf.click(timeout=2000)
+                used_unread_filter = True
+                page.wait_for_timeout(1000)
+        except (PWTimeout, PWError):
+            used_unread_filter = False
+
+    replied_count = 0
+    try:
+        rows = page.evaluate("""() => {
+          const items = document.querySelectorAll('#pane-side [role="listitem"], #pane-side [role="row"]');
+          return [...items].map((r, idx) => ({
+            idx,
+            title: (r.innerText || '').split('\\n')[0].trim(),
+            hasUnread: !!r.querySelector('[aria-label*="unread" i]'),
+          }));
+        }""") or []
+
+        row_loc = page.locator('#pane-side [role="listitem"], #pane-side [role="row"]')
+        for item in rows:
+            if not check_all and not used_unread_filter and not item.get("hasUnread"):
+                continue
+            phone = normalize_ph_mobile(str(item.get("title") or ""))
+            if not phone or phone not in tracked:
+                continue  # Never open or reply to personal / untracked chats.
+
+            rec = tracked[phone]
+            try:
+                row_loc.nth(int(item["idx"])).click(timeout=3000)
+                page.wait_for_timeout(1200)
+                incoming = page.evaluate(INCOMING_MSG_JS) or []
+                if not incoming:
+                    continue
+                latest = str(incoming[-1]).strip()
+                if not latest or latest == rec.get("last_incoming", ""):
+                    continue
+
+                print(f"\n[reply] {rec['operator_name']} ({phone}): {latest}")
+                now_iso = datetime.now().isoformat(timespec="seconds")
+                rec.setdefault("history", []).append({"role": "operator", "text": latest, "at": now_iso})
+                rec["last_incoming"] = latest
+                rec["status"] = "replied"
+
+                reply = generate_reply_message(env, rec, latest)
+                if reply:
+                    compose = _any_visible(page, COMPOSE_SELS, timeout_ms=2000)
+                    if compose:
+                        box = page.locator(compose).first
+                        box.click()
+                        box.fill(reply)
+                        page.wait_for_timeout(800)
+                        box.press("Enter")
+                        page.wait_for_timeout(1200)
+                        rec["history"].append({"role": "buyer", "text": reply, "at": now_iso})
+                        replied_count += 1
+                        print(f"  -> replied: {reply}")
+                save_state(state)
+            except (PWTimeout, PWError):
+                continue
+    finally:
+        if used_unread_filter:
+            try:
+                af = page.locator('#all-filter, button:has-text("All")').first
+                if af.is_visible(timeout=1000):
+                    af.click(timeout=2000)
+                    page.wait_for_timeout(500)
+            except (PWTimeout, PWError):
+                pass
+    return replied_count
+
+
 def cmd_watch(args, env: dict[str, str]) -> int:
     """Poll WhatsApp Web unread chats for tracked leads and reply via Qwen."""
     state = load_state()
@@ -763,52 +845,7 @@ def cmd_watch(args, env: dict[str, str]) -> int:
         print(f"watching {len(tracked)} tracked lead(s) every {args.interval}s (Ctrl+C to stop)...")
         try:
             while True:
-                for phone, rec in list(tracked.items()):
-                    # Open lead chat directly only if unread badge exists on the page or check via search.
-                    try:
-                        search_sel = _any_visible(page, SEARCH_SELS, timeout_ms=2000)
-                        if not search_sel:
-                            continue
-                        search = page.locator(search_sel).first
-                        search.click()
-                        search.fill(phone)
-                        page.wait_for_timeout(1200)
-                        unread = page.locator('#pane-side [aria-label*="unread" i]').first
-                        if unread.count() == 0 or not unread.is_visible(timeout=800):
-                            search.fill("")
-                            search.press("Escape")
-                            continue
-                        unread.click()
-                        page.wait_for_timeout(1200)
-                        incoming = page.evaluate(INCOMING_MSG_JS) or []
-                        search.fill("")
-                        if not incoming:
-                            continue
-                        latest = str(incoming[-1]).strip()
-                        last_seen = rec.get("last_incoming", "")
-                        if not latest or latest == last_seen:
-                            continue
-                        print(f"\n[reply] {rec['operator_name']} ({phone}): {latest}")
-                        now_iso = datetime.now().isoformat(timespec="seconds")
-                        rec.setdefault("history", []).append({"role": "operator", "text": latest, "at": now_iso})
-                        rec["last_incoming"] = latest
-                        rec["status"] = "replied"
-
-                        reply = generate_reply_message(env, rec, latest)
-                        if reply:
-                            compose = _any_visible(page, COMPOSE_SELS, timeout_ms=2000)
-                            if compose:
-                                box = page.locator(compose).first
-                                box.click()
-                                box.fill(reply)
-                                page.wait_for_timeout(800)
-                                box.press("Enter")
-                                rec["history"].append({"role": "buyer", "text": reply, "at": now_iso})
-                                print(f"  -> replied: {reply}")
-                        save_state(state)
-                    except (PWTimeout, PWError):
-                        continue
-
+                _scan_unread_and_reply(page, env, check_all=args.check_all)
                 if args.once:
                     break
                 time.sleep(args.interval)
@@ -843,6 +880,7 @@ def build_parser() -> argparse.ArgumentParser:
     wa = sub.add_parser("watch", help="watch tracked leads for WhatsApp replies and reply with Qwen")
     wa.add_argument("--interval", type=int, default=60)
     wa.add_argument("--once", action="store_true")
+    wa.add_argument("--check-all", action="store_true", help="also scan visible read chats, not just Unread")
     wa.add_argument("--headless", action="store_true")
     wa.set_defaults(func=cmd_watch)
 
