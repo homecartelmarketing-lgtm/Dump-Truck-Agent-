@@ -15,6 +15,7 @@ Welcome to the **Dump Truck Agent** Obsidian vault (`C:\Users\User\Desktop\Dump 
 
 ## Core Notes
 - [[Qwen Outreach Instructions]] — Live editable instruction brain read directly by Qwen for 100% unique, non-repetitive Pinoy comments & Messenger DMs
+- [[WhatsApp Web Outreach & Viber Plan]] — Zero-API WhatsApp Web sidecar (`wa_outreach.py`), live verification log, and Viber Desktop fallback plan
 - [[Railway Hub Deployment Guide]] — 3-minute Railway PostgreSQL + Online Multi-PC Fleet Monitoring & Failure Diagnostics setup guide
 - [[Dump Truck Agent - How It Works]] — Complete overview, Mermaid architecture diagram, Hermes crons, Dashboard `:8789`, and daily operation
 - [[Continuous Loop & Broad Search Plan]] — Approved Safe High-Volume continuous loop (`20/day` or `0` unlimited), 4-channel broad search (Global + Groups + FB Pages + FB Marketplace), and standalone `DumpTruckAgent.exe` architecture

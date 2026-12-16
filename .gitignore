@@ -9,6 +9,7 @@ __pycache__/
 
 # Runtime state, logs, locks, digests
 data/
+wa-profile/
 *.lock
 *.log
 *.tmp
